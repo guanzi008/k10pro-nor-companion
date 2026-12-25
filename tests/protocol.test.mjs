@@ -1,11 +1,57 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ByteQueue, DEFAULT_K8_BLE_PROFILE } from '../web/protocol/transports.mjs';
+import { ByteQueue, DEFAULT_K8_BLE_PROFILE, WebSerialTransport } from '../web/protocol/transports.mjs';
 import { COMMAND, decodeFrame, encodeFrame, encodeMessage } from '../web/protocol/frame.mjs';
 import { RadioSession } from '../web/protocol/radio.mjs';
 import { ReportStream, stockReport } from '../web/protocol/report.mjs';
 import { encodeText } from '../web/core/encoding.mjs';
+
+test('Web Serial keeps its data streams when adapter control signals are rejected', async () => {
+  let closePort;
+  const closed = new Promise(resolve => { closePort = resolve; });
+  const incoming = Uint8Array.of(0xab, 0xcd);
+  const written = [];
+  const signals = [];
+  const port = {
+    open: async () => {},
+    async setSignals(value) {
+      signals.push(value);
+      throw new DOMException('Failed to set control signals.', 'NetworkError');
+    },
+    readable: new ReadableStream({ start(controller) { controller.enqueue(incoming); } }),
+    writable: new WritableStream({ write(value) { written.push(value); } }),
+    close: closePort,
+  };
+  const transport = await new WebSerialTransport(port).open();
+  try {
+    assert.deepEqual(await transport.read(), incoming);
+    await transport.write(incoming);
+    assert.deepEqual(written, [incoming]);
+  } finally {
+    await transport.close();
+    await closed;
+  }
+  assert.deepEqual(signals, [{ requestToSend: false, dataTerminalReady: true }]);
+  assert.equal(port.readable.locked, false);
+  assert.equal(port.writable.locked, false);
+});
+
+test('Web Serial reports disconnection if control signals fail and the streams disappear', async () => {
+  let closePort;
+  const closed = new Promise(resolve => { closePort = resolve; });
+  const port = {
+    open: async () => {},
+    setSignals: async () => { throw new DOMException('Failed to set control signals.', 'NetworkError'); },
+    readable: null,
+    writable: null,
+    close: closePort,
+  };
+  const transport = new WebSerialTransport(port);
+  await assert.rejects(transport.open(), { code: 'DISCONNECTED' });
+  assert.equal(transport.opened, false);
+  await closed;
+});
 
 function aprs(content) {
   const address = (name, last) => [...name.padEnd(6)].map(char => char.charCodeAt(0) << 1).concat(last ? 0x61 : 0x60);
