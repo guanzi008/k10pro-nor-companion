@@ -56,6 +56,8 @@ class K10BleManager(private val context: Context) {
     private var gatt: BluetoothGatt? = null
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
     private var notifyCharacteristic: BluetoothGattCharacteristic? = null
+    private var negotiatedMtu = 23
+    private var mtuDeadline: Runnable? = null
     private var pendingWrite: CompletableDeferred<Boolean>? = null
     private val writeMutex = Mutex()
     private val stopOnTimeout = Runnable { stopScan() }
@@ -131,6 +133,9 @@ class K10BleManager(private val context: Context) {
         gatt = null
         writeCharacteristic = null
         notifyCharacteristic = null
+        negotiatedMtu = 23
+        mtuDeadline?.let(main::removeCallbacks)
+        mtuDeadline = null
         pendingWrite?.complete(false)
         pendingWrite = null
         runCatching { previous?.disconnect() }
@@ -155,21 +160,35 @@ class K10BleManager(private val context: Context) {
     }
 
     private fun discover(link: BluetoothGatt) {
+        mtuDeadline?.let(main::removeCallbacks)
+        mtuDeadline = null
         if (!link.discoverServices()) fail("无法读取手台的蓝牙服务")
+    }
+
+    fun audioPriority(high: Boolean) {
+        runCatching {
+            gatt?.requestConnectionPriority(if (high) BluetoothGatt.CONNECTION_PRIORITY_HIGH
+                else BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+        }
     }
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(link: BluetoothGatt, status: Int, newState: Int) {
             if (link !== gatt) return
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                if (!link.requestMtu(247)) discover(link)
+                if (link.requestMtu(247)) {
+                    val timeout = Runnable { if (link === gatt) discover(link) }
+                    mtuDeadline = timeout
+                    main.postDelayed(timeout, 2400)
+                } else discover(link)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 fail("手台连接已断开（$status）")
             }
         }
 
         override fun onMtuChanged(link: BluetoothGatt, mtu: Int, status: Int) {
-            if (link === gatt) discover(link)
+            if (link === gatt && status == BluetoothGatt.GATT_SUCCESS) negotiatedMtu = mtu
+            if (link === gatt && mtuDeadline != null) discover(link)
         }
 
         override fun onServicesDiscovered(link: BluetoothGatt, status: Int) {
@@ -227,6 +246,7 @@ class K10BleManager(private val context: Context) {
         val link = gatt ?: error("连接已断开")
         val tx = writeCharacteristic ?: error("FFF2 不可用")
         check(_state.value is BleConnectionState.Connected) { "手台尚未连接" }
+        check(data.size <= negotiatedMtu - 3) { "蓝牙包容量不足，请重新连接手台" }
         val ack = CompletableDeferred<Boolean>()
         pendingWrite = ack
         try {

@@ -18,13 +18,25 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     private var choices = [UUID: (CBPeripheral, String)]()
     private var startedScan = false
     private var chooser: UIAlertController?
+    private var mediaFile: PendingMedia?
+    private var orbitTask: URLSessionDataTask?
+    private var backgroundObserver: NSObjectProtocol?
     weak var web: WKWebView?
+
+    private struct PendingMedia {
+        let id: Int
+        let url: URL
+        let length: Int
+        var data = Data()
+    }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == "k10app",
               message.frameInfo.request.url?.host == "workbench",
-              let request = message.body as? [String: Any], let action = request["action"] as? String,
-              let token = request["session"] as? String, !token.isEmpty, token.count <= 64 else { return }
+              let request = message.body as? [String: Any], let action = request["action"] as? String else { return }
+        if action.hasPrefix("file-") { acceptMedia(action, request); return }
+        if action == "orbit-fetch" { requestOrbit(request); return }
+        guard let token = request["session"] as? String, !token.isEmpty, token.count <= 64 else { return }
         if action == "disconnect", session == token { disconnect(); return }
         guard let id = request["id"] as? Int, id > 0 else { return }
         switch action {
@@ -44,6 +56,99 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
             radio.writeValue(data, for: tx, type: .withResponse)
         default: break
         }
+    }
+
+    private func requestOrbit(_ request: [String: Any]) {
+        guard let id = request["id"] as? Int, id > 0, let catalog = request["catalog"] as? Int,
+              (1...999_999_999).contains(catalog),
+              let url = URL(string: "https://celestrak.org/NORAD/elements/gp.php?CATNR=\(catalog)&FORMAT=JSON") else { return }
+        orbitTask?.cancel()
+        let input = URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData, timeoutInterval: 8)
+        let task = URLSession.shared.dataTask(with: input) { [weak self] data, response, error in
+            let reply: [String: Any]
+            if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200,
+               http.url?.host == "celestrak.org", let data, data.count <= 24_000,
+               let content = String(data: data, encoding: .utf8) {
+                reply = ["id": id, "orbit": content]
+            } else {
+                reply = ["id": id, "error": "无法获取 CelesTrak 轨道数据"]
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.web?.callAsyncJavaScript("dispatchEvent(new CustomEvent('k10-orbit', { detail }))",
+                                             arguments: ["detail": reply], in: nil, in: .page) { _ in }
+            }
+        }
+        orbitTask = task
+        task.resume()
+    }
+
+    private func acceptMedia(_ action: String, _ request: [String: Any]) {
+        guard let id = request["fileId"] as? Int, id > 0 else { return }
+        func failed(_ message: String) {
+            mediaFile = nil
+            emitMedia(["fileId": id, "error": message])
+        }
+        switch action {
+        case "file-begin":
+            guard request["operation"] as? String == "save-media",
+                  let name = request["name"] as? String,
+                  name.range(of: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$", options: .regularExpression) != nil,
+                  ["wav", "png", "csv"].contains((name as NSString).pathExtension),
+                  let length = request["length"] as? Int, (1...10_000_000).contains(length) else {
+                failed("文件名称、类型或长度不符")
+                return
+            }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            mediaFile = PendingMedia(id: id, url: folder.appendingPathComponent(name), length: length)
+        case "file-chunk":
+            guard mediaFile?.id == id, let value = request["data"] as? String,
+                  value.utf8.count <= 65536, let bytes = Data(base64Encoded: value),
+                  let length = mediaFile?.length, let used = mediaFile?.data.count, used + bytes.count <= length else {
+                failed("媒体分段长度不符")
+                return
+            }
+            mediaFile?.data.append(bytes)
+        case "file-end":
+            guard let file = mediaFile, file.id == id, file.data.count == file.length,
+                  let web, var presenter = web.window?.rootViewController else { failed("媒体传输未完成"); return }
+            mediaFile = nil
+            let folder = file.url.deletingLastPathComponent()
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try file.data.write(to: file.url, options: .atomic)
+                while let visible = presenter.presentedViewController { presenter = visible }
+                let share = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+                share.popoverPresentationController?.sourceView = web
+                share.popoverPresentationController?.sourceRect = CGRect(
+                    x: web.bounds.midX, y: web.bounds.midY, width: 1, height: 1)
+                share.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: folder) }
+                presenter.present(share, animated: true)
+                emitMedia(["fileId": id])
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                failed("无法保存媒体文件")
+            }
+        default: break
+        }
+    }
+
+    private func emitMedia(_ detail: [String: Any]) {
+        web?.callAsyncJavaScript("dispatchEvent(new CustomEvent('k10-media', { detail }))",
+                                arguments: ["detail": detail], in: nil, in: .page) { _ in }
+    }
+
+    func observeBackground() {
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.web?.evaluateJavaScript("dispatchEvent(new Event('k10-background'))")
+            }
+    }
+
+    func cancelOrbitRequest() {
+        orbitTask?.cancel()
+        orbitTask = nil
+        if let observer = backgroundObserver { NotificationCenter.default.removeObserver(observer) }
+        backgroundObserver = nil
     }
 
     private func scan() {

@@ -22,6 +22,7 @@ private struct Workbench: UIViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         context.coordinator.web = view
+        context.coordinator.observeBackground()
         view.load(URLRequest(url: URL(string: "k10app://workbench/index.html")!))
         return view
     }
@@ -30,6 +31,7 @@ private struct Workbench: UIViewRepresentable {
 
     static func dismantleUIView(_ view: WKWebView, coordinator: PhoneBridge) {
         coordinator.disconnect()
+        coordinator.cancelOrbitRequest()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "k10Ble")
     }
 }

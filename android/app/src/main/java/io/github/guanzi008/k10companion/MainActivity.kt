@@ -25,10 +25,15 @@ import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import io.github.f0c.k10bleplus.ble.BleConnectionState
 import io.github.f0c.k10bleplus.ble.K10BleManager
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 private const val ORIGIN = "https://appassets.androidplatform.net"
 private const val HOME_PAGE = "$ORIGIN/assets/index.html"
@@ -36,11 +41,18 @@ private const val HOME_PAGE = "$ORIGIN/assets/index.html"
 class MainActivity : ComponentActivity() {
     private lateinit var radio: K10BleManager
     private lateinit var web: WebView
+    private lateinit var mediaFiles: MediaFiles
+    private var receiverAudio: ReceiveAudio? = null
     private var session: String? = null
     private var connectId = 0
     private var picker: AlertDialog? = null
     private var pickerList: ListView? = null
     private var chosenFile: ValueCallback<Array<Uri>>? = null
+    private val deviceTimeout = android.os.Handler(android.os.Looper.getMainLooper())
+    private val connectionExpired = Runnable {
+        if (connectId != 0 && picker == null) fail("蓝牙连接超时，请重新选择手台")
+    }
+    private var orbitRequest: Job? = null
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         if (session != null && connectId != 0) {
@@ -60,6 +72,8 @@ class MainActivity : ComponentActivity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
         web = WebView(this)
+        WebView.setWebContentsDebuggingEnabled((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+        mediaFiles = MediaFiles(this, lifecycleScope) { emitEvent("k10-media", it) }
         val container = FrameLayout(this)
         container.setBackgroundColor(0xff162624.toInt())
         container.addView(web, FrameLayout.LayoutParams(-1, -1))
@@ -69,6 +83,7 @@ class MainActivity : ComponentActivity() {
             insets
         }
         web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
         web.settings.allowFileAccess = false
         web.settings.allowContentAccess = false
         web.webViewClient = object : WebViewClient() {
@@ -104,6 +119,7 @@ class MainActivity : ComponentActivity() {
             radio.state.collect { link ->
                 when (link) {
                     is BleConnectionState.Connected -> {
+                        deviceTimeout.removeCallbacks(connectionExpired)
                         if (connectId != 0) emit(JSONObject().put("id", connectId))
                         connectId = 0
                     }
@@ -123,6 +139,14 @@ class MainActivity : ComponentActivity() {
         val action = message.optString("action")
         val token = message.optString("session")
         val id = message.optInt("id")
+        if (action.startsWith("file-")) {
+            mediaFiles.handle(action, message)
+            return
+        }
+        if (action == "orbit-fetch") {
+            requestOrbit(message.optLong("id"), message.optInt("catalog"))
+            return
+        }
         if (!token.matches(Regex("[A-Za-z0-9-]{1,64}"))) return
         when (action) {
             "connect" -> if (id > 0 && session == null) {
@@ -135,6 +159,9 @@ class MainActivity : ComponentActivity() {
                 if (missing.isEmpty()) scan() else permissions.launch(missing.toTypedArray())
             }
             "disconnect" -> if (session == token) end()
+            "audio-setup", "audio-options", "audio-pcm", "audio-clear", "audio-priority" -> {
+                if (session == token && connectId == 0) audioCommand(action, message, token)
+            }
             "write" -> if (session == token && id > 0 && connectId == 0) {
                 val encoded = message.optString("data")
                 val data = runCatching { Base64.decode(encoded, Base64.NO_WRAP) }.getOrNull()
@@ -149,6 +176,65 @@ class MainActivity : ComponentActivity() {
                         result.exceptionOrNull()?.let { reply.put("error", "写入蓝牙失败 · ${it.message}") }
                         emit(reply)
                     }
+                }
+            }
+        }
+    }
+
+    private fun requestOrbit(id: Long, catalog: Int) {
+        if (id <= 0 || catalog !in 1..999_999_999) return
+        orbitRequest?.cancel()
+        orbitRequest = lifecycleScope.launch {
+            val response = JSONObject().put("id", id)
+            try {
+                val body = withContext(Dispatchers.IO) {
+                    val link = URL("https://celestrak.org/NORAD/elements/gp.php?CATNR=$catalog&FORMAT=JSON")
+                        .openConnection() as HttpURLConnection
+                    try {
+                        link.instanceFollowRedirects = false
+                        link.connectTimeout = 5000
+                        link.readTimeout = 5000
+                        check(link.responseCode == 200)
+                        val bytes = link.inputStream.use { stream ->
+                            val buffer = ByteArray(24001)
+                            var size = 0
+                            while (size < buffer.size) {
+                                val count = stream.read(buffer, size, buffer.size - size)
+                                if (count < 0) break
+                                size += count
+                            }
+                            check(size in 1..24000)
+                            String(buffer, 0, size, Charsets.UTF_8)
+                        }
+                        bytes
+                    } finally { link.disconnect() }
+                }
+                response.put("orbit", body)
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                response.put("error", "无法获取 CelesTrak 轨道数据")
+            }
+            emitEvent("k10-orbit", response)
+        }
+    }
+
+    private fun audioCommand(action: String, message: JSONObject, token: String) {
+        when (action) {
+            "audio-setup" -> {
+                receiverAudio?.close()
+                receiverAudio = if (message.optBoolean("enabled")) ReceiveAudio { data ->
+                    if (session == token) emitEvent("k10-media", data)
+                } else null
+                receiverAudio?.configure(message.optBoolean("play"), message.optBoolean("sstv"))
+            }
+            "audio-options" -> receiverAudio?.configure(message.optBoolean("play"), message.optBoolean("sstv"))
+            "audio-clear" -> receiverAudio?.clear()
+            "audio-priority" -> radio.audioPriority(message.optBoolean("high"))
+            "audio-pcm" -> {
+                val data = message.optString("data")
+                if (data.length == 856) {
+                    val bytes = runCatching { Base64.decode(data, Base64.NO_WRAP) }.getOrNull() ?: return
+                    receiverAudio?.enqueue(bytes, message.optBoolean("gap"))
                 }
             }
         }
@@ -189,13 +275,18 @@ class MainActivity : ComponentActivity() {
             pickerList = null
             dialog.dismiss()
             radio.connect(device.address)
+            deviceTimeout.postDelayed(connectionExpired, 10000)
         }
     }
 
     private fun emit(detail: JSONObject) {
         val token = session ?: return
         detail.put("session", token)
-        web.evaluateJavascript("dispatchEvent(new CustomEvent('k10-ble',{detail:JSON.parse(${JSONObject.quote(detail.toString())})}))", null)
+        emitEvent("k10-ble", detail)
+    }
+
+    private fun emitEvent(name: String, detail: JSONObject) {
+        web.evaluateJavascript("dispatchEvent(new CustomEvent(${JSONObject.quote(name)},{detail:JSON.parse(${JSONObject.quote(detail.toString())})}))", null)
     }
 
     private fun fail(message: String) {
@@ -209,6 +300,9 @@ class MainActivity : ComponentActivity() {
     private fun end() {
         session = null
         connectId = 0
+        deviceTimeout.removeCallbacks(connectionExpired)
+        receiverAudio?.close()
+        receiverAudio = null
         picker?.dismiss()
         picker = null
         pickerList = null
@@ -217,9 +311,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         chosenFile?.onReceiveValue(null)
+        orbitRequest?.cancel()
+        mediaFiles.close()
         end()
         runCatching { radio.close() }
         web.destroy()
         super.onDestroy()
+    }
+
+    override fun onPause() {
+        web.evaluateJavascript("dispatchEvent(new Event('k10-background'))", null)
+        super.onPause()
     }
 }
