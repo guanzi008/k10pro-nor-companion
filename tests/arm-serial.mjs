@@ -37,6 +37,10 @@ for (const variant of ['main', 'mainDirect']) {
     assert.deepEqual(channels.map(channel => channel.number), Array.from({ length: 16 }, (_, index) => index + 1));
     assert.equal(channels[0].frequency, 435000000);
     assert.equal(channels[15].frequency, 145375000);
-    console.log(`${variant}: 8.01.53, installer protocol ${session.installerVersion}, 16 stock channels`);
+    const saved = await session.saveChannel(channels[0], { name:'USB中文' });
+    assert.equal(saved.saved, true);
+    const [updated] = await session.channels(1, 1);
+    assert.equal(updated.name, 'USB中文');
+    console.log(`${variant}: 8.01.53, installer protocol ${session.installerVersion}, 16 stock channels, USB write + readback`);
   } finally { session.close(); lines.close(); }
 }

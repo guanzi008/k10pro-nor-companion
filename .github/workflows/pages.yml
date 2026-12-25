@@ -31,7 +31,7 @@ jobs:
       - name: Install Farad firmware toolchain
         working-directory: farad
         run: rustc --version
-      - run: node --test tests/protocol.test.mjs
+      - run: node --test tests/protocol.test.mjs tests/audio-orbit.test.mjs
       - run: bash scripts/build-web.sh "$GITHUB_WORKSPACE/farad" "$RUNNER_TEMP/k10-workbench"
       - run: node tests/web-sim.test.mjs "$RUNNER_TEMP/k10-workbench"
       - uses: actions/configure-pages@v5
