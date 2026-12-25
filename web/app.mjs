@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs';
+import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs?v=serial-control';
 import { RadioSession } from './protocol/radio.mjs';
 import { attachSimulator } from './sim/panel.mjs';
 import { MobileBluetooth } from './protocol/mobile.mjs';
@@ -133,7 +133,9 @@ async function connect(kind) {
   } catch (error) {
     if (opening === operation) {
       clearConnection();
-      showStatus(radioStatus, error.name === 'NotFoundError' ? '已取消连接' : error.message, error.name !== 'NotFoundError');
+      const message = error.name === 'NotFoundError' ? '已取消连接'
+        : kind === 'usb' && error.code === 'DISCONNECTED' ? '串口已断开，请重新连接手台 USB。' : error.message;
+      showStatus(radioStatus, message, error.name !== 'NotFoundError');
     }
   } finally {
     if (opening === operation) opening = null;
