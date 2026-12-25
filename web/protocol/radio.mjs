@@ -1,11 +1,23 @@
 // SPDX-License-Identifier: MIT
-import { COMMAND, FrameStreamParser, buildHello, buildRead, encodeFrame, encodeMessage, parseHelloReply, parseReadReply } from './frame.mjs';
-import { visibleText } from '../core/encoding.mjs';
+import { COMMAND, FrameStreamParser, ProtocolError, buildHello, buildRead, buildWrite, encodeFrame,
+  encodeMessage, parseHelloReply, parseReadReply, parseWriteReply } from './frame.mjs';
+import { encodeText, frequencyUnits, visibleText, view } from '../core/encoding.mjs';
 import { ReportStream, stockReport } from './report.mjs';
+import { LIVE, buildTune, buildShortwave, checkLiveAck, parseAudioControl, parseLiveStatus, parseShortwave } from './live.mjs';
 
 const CHANNEL_COUNT = 999, CHANNEL_BYTES = 64, ATTRIBUTES = 0x11000;
 const APP_REQUEST = 0x4b80, APP_REPLY = 0x4b81, STOCK_APRS = 0x02e1;
 const TIMEOUT = 4500;
+const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+
+const CHANNEL_FIELDS = {
+  direction: [12, 2], bandwidth: [13, 1], power: [16, 2], reverse: [18, 1],
+  modulation: [21, 3], squelch: [23, 9], aprs: [61, 1],
+};
+// Stock 8.01.53 frequency envelopes, inclusive, in Hz. Frequency editing
+// in the App keeps the existing band's attribute byte.
+const BANDS = [[25000000, 76000000], [108000000, 135999900], [136000000, 173999900],
+  [174000000, 349999900], [350000000, 399999900], [400000000, 469999900], [470000000, 580000000]];
 
 export function decodeChannel(record, number) {
   const units = new DataView(record.buffer, record.byteOffset, CHANNEL_BYTES).getUint32(0, true);
@@ -14,19 +26,53 @@ export function decodeChannel(record, number) {
     aprs: record[61] === 1 };
 }
 
+export function channelSettings(record) {
+  const fields = view(record);
+  return { name: visibleText(record.subarray(24, 34)), frequency: fields.getUint32(0, true) * 10,
+    offset: fields.getUint32(4, true) * 10,
+    ...Object.fromEntries(Object.entries(CHANNEL_FIELDS).map(([key, [at]]) => [key, record[at]])),
+  };
+}
+
+export function editChannel(original, changes) {
+  if (!(original instanceof Uint8Array) || original.length !== CHANNEL_BYTES) throw Error('信道记录长度不符');
+  const next = original.slice(), fields = view(next);
+  for (const [key, value] of Object.entries(changes)) {
+    if (key === 'name') {
+      if (/[\u0000-\u001f\u007f]/u.test(value)) throw Error('信道名含有控制字符');
+      try { next.set(encodeText(value, 10), 24); }
+      catch { throw Error('信道名最多 10 字节，可用 GB2312 中文、英文和数字'); }
+    } else if (key === 'frequency' || key === 'offset') {
+      if (!Number.isSafeInteger(value) || value % 10 !== 0)
+        throw Error('信道频率和偏移须为 10 Hz 的整数倍');
+      const units = frequencyUnits(value);
+      if (key === 'frequency' && (units === 0 || units === 0xffffffff)) throw Error('接收频率无效');
+      if (key === 'offset' && units > 99999999) throw Error('频差超出原厂范围');
+      fields.setUint32(key === 'frequency' ? 0 : 4, units, true);
+    } else {
+      const field = Object.hasOwn(CHANNEL_FIELDS, key) ? CHANNEL_FIELDS[key] : undefined;
+      if (!field || !Number.isInteger(value) || value < 0 || value > field[1]) throw Error('信道设置无效');
+      next[field[0]] = value;
+    }
+  }
+  return next;
+}
+
 export class RadioSession {
-  constructor(transport, { mode = 'stock', onReport = () => {}, onDisconnect = () => {} } = {}) {
+  constructor(transport, { mode = 'stock', onReport = () => {}, onAudio = () => {}, onDisconnect = () => {} } = {}) {
     this.transport = transport;
     this.mode = mode;
     this.onReport = onReport;
+    this.onAudio = onAudio;
     this.onDisconnect = onDisconnect;
     this.profile = transport.protocolProfile;
     this.parser = new FrameStreamParser({ ...this.profile, direction: 'response' });
     this.stream = new ReportStream(mode, onReport);
     this.sessionId = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
     this.pending = null;
+    this.tail = Promise.resolve();
     this.closed = false;
-    this.busy = false;
+    this.live = false;
     void this.receive();
   }
 
@@ -41,6 +87,8 @@ export class RadioSession {
           if (frame.command === STOCK_APRS && this.mode === 'stock') {
             const report = stockReport(frame.payload);
             if (report) this.onReport(report);
+          } else if (this.live && (frame.command === LIVE.AUDIO_FRAME || frame.command === LIVE.AUDIO_STATUS)) {
+            this.onAudio(frame.command, frame.payload);
           } else if (this.pending?.command === frame.command && this.pending.match(frame.payload)) {
             this.pending.resolve(frame);
             this.pending = null;
@@ -55,25 +103,73 @@ export class RadioSession {
     }
   }
 
-  async request(body, command, match = () => true) {
-    if (this.closed || this.busy) throw new Error(this.closed ? '手台已断开' : '手台正在处理请求');
+  run(task) {
+    const next = this.tail.then(() => {
+      if (this.closed) throw new Error('手台已断开');
+      return task();
+    });
+    this.tail = next.catch(() => {});
+    return next;
+  }
+
+  async restartVfoWhenIdle() {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        checkLiveAck(await this.exchange(encodeMessage(LIVE.RELOAD), LIVE.RELOAD + 1));
+        return;
+      } catch (error) {
+        if (error.code !== 'RADIO_BUSY' || attempt === 3) throw error;
+        // The stock CPS writer leaves a short programming state active.
+        await new Promise(resolve => setTimeout(resolve, 350));
+      }
+    }
+  }
+
+  request(body, command, match, options) {
+    return this.run(() => this.exchange(body, command, match, options));
+  }
+
+  async exchange(body, command, match = () => true, { optional = false } = {}) {
+    if (this.closed) throw new Error('手台已断开');
     const frame = encodeFrame(body, this.profile);
     let timer;
-    this.busy = true;
+    const limit = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new ProtocolError('等待手台回复超时', 'TIMEOUT')), TIMEOUT);
+    });
     try {
       const reply = new Promise((resolve, reject) => {
         this.pending = { command, match, resolve, reject };
-        timer = setTimeout(() => reject(new Error('等待手台回复超时')), TIMEOUT);
       });
-      const [, result] = await Promise.all([this.transport.write(frame), reply]);
-      return result;
+      const sent = Promise.resolve().then(() => this.writeFrame(frame));
+      let sentReply = reply;
+      if (optional) {
+        // Probing an older firmware may produce no reply. Finish writing
+        // before allowing a second transaction on the same connection.
+        const probe = sent.then(() => new Promise(resolve => setTimeout(resolve, 1200, null)));
+        sentReply = Promise.race([reply, probe]);
+      }
+      return (await Promise.race([Promise.all([sent, sentReply]), limit]))[1];
     } catch (error) {
-      this.close(error);
+      if (!this.closed) {
+        this.close(error);
+        this.onDisconnect(error);
+      }
       throw error;
     } finally {
       clearTimeout(timer);
       this.pending = null;
-      this.busy = false;
+    }
+  }
+
+  async writeFrame(frame) {
+    if (this.transport.kind !== 'serial') return this.transport.write(frame);
+    for (let at = 0; at < frame.length;) {
+      if (at) await new Promise(resolve => setTimeout(resolve, 5));
+      if (this.closed) throw Error('手台已断开');
+      const left = frame.length - at;
+      const length = left === 64 ? 63 : Math.min(left, 64);
+      await this.transport.write(frame.subarray(at, at + length));
+      at += length;
     }
   }
 
@@ -99,34 +195,152 @@ export class RadioSession {
     return this.identity;
   }
 
-  async read(address, count) {
-    const reply = await this.request(buildRead(address, count, this.sessionId), COMMAND.READ_REPLY,
+  read(address, count) {
+    return this.run(() => this.readRecord(address, count));
+  }
+
+  async readRecord(address, count) {
+    const reply = await this.exchange(buildRead(address, count, this.sessionId), COMMAND.READ_REPLY,
       data => data.length >= 8 && new DataView(data.buffer, data.byteOffset, 4).getUint32(0, true) === address);
     return parseReadReply(reply, address, count);
   }
 
-  async channels(first, count, onProgress = () => {}) {
+  unlocked() {
     if (!this.identity) throw new Error('请先读取手台身份');
     if (this.locked) throw new Error('此手台需要密码，请在写频工具中授权后读取');
+  }
+
+  requireLive() {
+    this.unlocked();
+    if (!this.live) throw new Error('请连接工作台固件的蓝牙');
+  }
+
+  async detectLive() {
+    if (!this.identity || this.locked || this.transport.kind !== 'ble') return null;
+    const reply = await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS + 1, undefined, { optional: true });
+    if (!reply) return null;
+    const status = parseLiveStatus(reply.payload);
+    this.live = true;
+    return status;
+  }
+
+  async liveStatus() {
+    this.requireLive();
+    return parseLiveStatus((await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS + 1)).payload);
+  }
+
+  async tune(options) {
+    this.requireLive();
+    checkLiveAck(await this.request(buildTune(options), LIVE.TUNE + 1));
+  }
+
+  async keepTuning() {
+    this.requireLive();
+    checkLiveAck(await this.request(encodeMessage(LIVE.KEEP), LIVE.KEEP + 1));
+  }
+
+  async reload() {
+    this.requireLive();
+    checkLiveAck(await this.request(encodeMessage(LIVE.RELOAD), LIVE.RELOAD + 1));
+  }
+
+  async shortwave(operation, options) {
+    this.requireLive();
+    const body = operation === 'tune' ? buildShortwave(options) :
+      encodeMessage(LIVE.SHORTWAVE, Uint8Array.of(operation === 'stop' ? 2 : 0));
+    const reply = await this.request(body, LIVE.SHORTWAVE + 1, undefined, { optional: operation === 'query' });
+    return reply ? parseShortwave(reply) : { present: false, available: false };
+  }
+
+  async receiveAudio(on) {
+    this.requireLive();
+    if (on && this.mode !== 'stock') throw new Error('接收音频需要选择原厂 APRS 上报模式');
+    const result = parseAudioControl(await this.request(encodeMessage(LIVE.AUDIO, Uint8Array.of(on ? 1 : 0)), LIVE.AUDIO + 1));
+    await this.transport.audioPriority?.(result.enabled);
+    return result;
+  }
+
+  async channels(first, count, onProgress = () => {}) {
+    this.unlocked();
     if (!Number.isInteger(first) || !Number.isInteger(count) || first < 1 || count < 1 || count > 64 || first + count - 1 > CHANNEL_COUNT) {
       throw new Error('请输入 1 至 999 范围内的信道，每次最多读取 64 个');
     }
+    return this.run(() => this.readChannels(first, count, onProgress));
+  }
+
+  async readChannels(first, count, onProgress) {
     const index = first - 1;
-    const attributes = await this.read(ATTRIBUTES + index, count);
+    const attributes = await this.readRecord(ATTRIBUTES + index, count);
     const result = [];
     for (let i = 0; i < count; i += 2) {
       const even = attributes[i] !== 255, odd = i + 1 < count && attributes[i + 1] !== 255;
       if (even || odd) {
         const from = i + (even ? 0 : 1);
-        const records = await this.read((index + from) * CHANNEL_BYTES, even && odd ? 128 : CHANNEL_BYTES);
+        const records = await this.readRecord((index + from) * CHANNEL_BYTES, even && odd ? 128 : CHANNEL_BYTES);
         for (let offset = 0; offset < records.length; offset += CHANNEL_BYTES) {
           const channel = decodeChannel(records.subarray(offset, offset + CHANNEL_BYTES), first + from + offset / CHANNEL_BYTES);
-          if (channel) result.push(channel);
+          if (channel) result.push({ ...channel, attribute: attributes[from + offset / CHANNEL_BYTES],
+            raw: records.slice(offset, offset + CHANNEL_BYTES) });
         }
       }
       onProgress(Math.min(i + 2, count), count);
     }
     return result;
+  }
+
+  async saveChannel(channel, changes) {
+    this.unlocked();
+    if (!Number.isInteger(channel.number) || channel.number < 1 || channel.number > CHANNEL_COUNT)
+      throw Error('信道号无效');
+    const index = channel.number - 1, address = index * CHANNEL_BYTES;
+    const next = editChannel(channel.raw, changes);
+    return this.run(async () => {
+      const [attribute] = await this.readRecord(ATTRIBUTES + index, 1);
+      const current = await this.readRecord(address, CHANNEL_BYTES);
+      if (attribute === 255 || attribute !== channel.attribute || !same(current, channel.raw))
+        throw new ProtocolError('手台信道已有改动，请重新读取后编辑', 'STALE_CHANNEL');
+      if (same(next, current)) return { record: current, reloaded: false, saved: false };
+      const proposed = channelSettings(next);
+      if (Object.hasOwn(changes, 'frequency')) {
+        const index = attribute & 15;
+        const [lower, upper] = BANDS[index] ?? [];
+        if (!(proposed.frequency >= lower && proposed.frequency <= upper))
+          throw Error('跨频段改频请使用完整写频工具');
+        const header = await this.readRecord(0x19000, 16);
+        if (header[8] === 1) {
+          const group = header[9];
+          const base = group === 0 ? 0x19010 : group <= 8 ? 0x1c010 + (group - 1) * 0x110 : null;
+          if (base === null || (group && view(await this.readRecord(base - 16, 4)).getUint32(0, true) !== 0x5a5a9876))
+            throw Error('请用写频工具核对自定义频段组');
+          const region = await this.readRecord(base, 76);
+          const limits = view(region);
+          if (region[index] !== 1 || proposed.frequency < limits.getUint32(0x10 + index * 4, true) * 10 ||
+              proposed.frequency > limits.getUint32(0x30 + index * 4, true) * 10)
+            throw Error('接收频率超出手台已启用的自定义范围');
+        }
+      }
+      if (['frequency', 'offset', 'direction'].some(key => Object.hasOwn(changes, key))) {
+        const tx = proposed.frequency + (proposed.direction === 1 ? proposed.offset :
+          proposed.direction === 2 ? -proposed.offset : 0);
+        if (proposed.direction > 2 || tx < 25000000 || tx > 580000000)
+          throw Error('频差计算后的发射频率超出原厂范围');
+      }
+      const ack = await this.exchange(buildWrite(address, next, this.sessionId, this.profile),
+        COMMAND.WRITE_REPLY, payload => payload.length === 4 && view(payload).getUint32(0, true) === address);
+      parseWriteReply(ack, address);
+      const record = await this.readRecord(address, CHANNEL_BYTES);
+      if (!same(record, next)) throw new ProtocolError('写入后信道回读不符，请重新读取确认', 'READBACK_MISMATCH');
+      let reloaded = false, reloadError = null;
+      if (this.live) {
+        try {
+          await this.restartVfoWhenIdle();
+          reloaded = true;
+        } catch (error) {
+          reloadError = error.message;
+        }
+      }
+      return { record, reloaded, saved: true, reloadError };
+    });
   }
 
   close(error = new Error('手台已断开')) {

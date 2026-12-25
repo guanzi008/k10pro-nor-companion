@@ -1,43 +1,58 @@
 // SPDX-License-Identifier: MIT
 import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs';
 import { RadioSession } from './protocol/radio.mjs';
-import { formatMHz } from './core/encoding.mjs';
 import { attachSimulator } from './sim/panel.mjs';
 import { MobileBluetooth } from './protocol/mobile.mjs';
+import { bindLivePanel } from './radio-panel.mjs';
+import { bindChannels } from './channels-panel.mjs';
+import { bindSatellitePanel } from './satellite-panel.mjs';
 
 const el = id => document.getElementById(id);
 const mode = el('report-mode');
 const passive = el('passive');
-const usb = el('usb'), ble = el('ble'), disconnect = el('disconnect'), read = el('read-channels');
+const usb = el('usb'), ble = el('ble'), disconnect = el('disconnect');
 const radioStatus = el('radio-status'), reportStatus = el('report-status'), reports = el('reports');
 const mobile = MobileBluetooth.available;
-let active, opening, verified = false;
+let active, opening, disconnecting = false;
 
 function showStatus(element, value, isError = false) {
   element.textContent = value;
   element.dataset.error = String(isError);
 }
 
+const livePanel = bindLivePanel(el, showStatus);
+const channelsPanel = bindChannels(el, showStatus, livePanel.safeToEdit);
+const satellitePanel = bindSatellitePanel(el, showStatus, livePanel);
+
 function updateConnection() {
   usb.disabled = Boolean(active || opening || !navigator.serial);
   usb.hidden = mobile;
   ble.disabled = Boolean(active || opening || !(mobile || navigator.bluetooth));
   disconnect.hidden = !active && !opening;
+  disconnect.disabled = disconnecting;
   mode.disabled = Boolean(active || opening);
   passive.disabled = mode.disabled;
-  read.disabled = !verified;
+}
+
+function bindConnection(session) {
+  livePanel.bind(session);
+  channelsPanel.bind(session);
+  satellitePanel.bind(session);
 }
 
 function clearConnection() {
   opening?.abort();
   opening = null;
-  active?.close();
+  const old = active;
   active = null;
-  verified = false;
+  old?.close();
+  bindConnection(null);
   updateConnection();
-  el('channel-table').hidden = true;
-  el('channel-rows').replaceChildren();
-  el('channel-status').textContent = '连接后读取指定范围的信道。';
+}
+
+function filterReport(entry) {
+  const filter = el('report-filter').value;
+  entry.hidden = filter !== 'all' && entry.dataset[filter] !== 'true';
 }
 
 function displayReport(report) {
@@ -46,6 +61,9 @@ function displayReport(report) {
   const receivedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
   title.textContent = `${receivedAt} · ${report.type === 'gps' ? '手台定位' : report.source}`;
   entry.append(title);
+  entry.dataset.message = String(Boolean(report.message));
+  entry.dataset.position = String(Number.isFinite(report.latitude) && Number.isFinite(report.longitude));
+  filterReport(entry);
   if (report.message || report.info) {
     const line = document.createElement('span');
     line.textContent = report.message || report.info;
@@ -73,7 +91,7 @@ function displayReport(report) {
 }
 
 async function connect(kind) {
-  if (active || opening) return;
+  if (active || opening || disconnecting) return;
   const operation = new AbortController();
   opening = operation;
   updateConnection();
@@ -85,11 +103,19 @@ async function connect(kind) {
       : await WebBluetoothTransport.request({ ...DEFAULT_K8_BLE_PROFILE, ...options });
     if (opening !== operation) { await transport.close(); return; }
     const session = new RadioSession(transport, {
-      mode: kind === 'ble' ? mode.value : 'stock', onReport: displayReport,
-      onDisconnect: () => {
+      mode: kind === 'ble' ? mode.value : 'stock',
+      onReport: report => { if (active === session) displayReport(report); },
+      onAudio: (command, data) => { if (active === session) livePanel.onAudio(command, data); },
+      onDisconnect: error => {
         if (active !== session) return;
+        if (opening === operation && session.identity) opening = null;
+        else if (opening === operation) {
+          clearConnection();
+          showStatus(radioStatus, error.message || '连接已断开', true);
+          return;
+        }
         clearConnection();
-        showStatus(radioStatus, '连接已断开');
+        showStatus(radioStatus, error.message || '连接已断开', true);
         reportStatus.textContent = '蓝牙连接后接收手台上报。';
       },
     });
@@ -99,10 +125,10 @@ async function connect(kind) {
     } else {
       const firmware = await session.identify();
       if (active !== session) return;
-      verified = !session.locked;
       showStatus(radioStatus, `已连接 · ${firmware} · ${kind === 'usb' ? 'USB' : '蓝牙'}`);
-      if (session.locked) el('channel-status').textContent = '此手台需要密码。请在写频工具中授权后读取。';
     }
+    bindConnection(session);
+    if (session.identity && kind === 'ble') livePanel.startPolling();
     reportStatus.textContent = kind === 'ble' ? `等待 ${mode.selectedOptions[0].textContent} 数据` : '接收手台上报请连接蓝牙。';
   } catch (error) {
     if (opening === operation) {
@@ -117,55 +143,39 @@ async function connect(kind) {
 
 usb.addEventListener('click', () => connect('usb'));
 ble.addEventListener('click', () => connect('ble'));
-disconnect.addEventListener('click', () => {
-  clearConnection();
-  showStatus(radioStatus, '已断开');
-  reportStatus.textContent = '蓝牙连接后接收手台上报。';
+disconnect.addEventListener('click', async () => {
+  if (disconnecting) return;
+  disconnecting = true;
+  updateConnection();
+  try {
+    if (!opening) {
+      const wasTracking = satellitePanel.shutdown();
+      await livePanel.shutdown(wasTracking);
+    }
+  } catch { /* The radio also restores its state on link loss. */ }
+  finally {
+    disconnecting = false;
+    clearConnection();
+    showStatus(radioStatus, '已断开');
+    reportStatus.textContent = '蓝牙连接后接收手台上报。';
+  }
 });
 el('clear').addEventListener('click', () => {
   reports.replaceChildren();
   el('clear').disabled = true;
 });
 
-el('channel-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  const session = active;
-  if (!session || !verified || read.disabled) return;
-  const status = el('channel-status');
-  read.disabled = true;
-  const first = el('first').valueAsNumber, count = el('count').valueAsNumber;
-  status.textContent = '正在读取…';
-  try {
-    const rows = await session.channels(first, count, (done, total) => {
-      status.textContent = `读取 ${done} / ${total}`;
-    });
-    if (active !== session) return;
-    const body = el('channel-rows');
-    body.replaceChildren();
-    for (const row of rows) {
-      const tr = body.insertRow();
-      for (const value of [row.number, row.name || '—', formatMHz(row.frequency), row.aprs ? '开启' : '关闭']) {
-        tr.insertCell().textContent = value;
-      }
-    }
-    el('channel-table').hidden = rows.length === 0;
-    status.textContent = rows.length ? `读取到 ${rows.length} 个已保存信道` : '该范围内没有已保存的信道';
-  } catch (error) {
-    if (active !== session) return;
-    if (session.closed) {
-      clearConnection();
-      showStatus(radioStatus, '连接已断开，请重新连接', true);
-    }
-    status.textContent = error.message;
-  } finally {
-    if (active === session) read.disabled = !verified;
-  }
-});
+el('report-filter').addEventListener('change', () => [...reports.children].forEach(filterReport));
+globalThis.addEventListener('pagehide', clearConnection);
 
 const tabs = [el('tab-radio'), el('tab-sim')];
 const simulator = mobile ? null : attachSimulator(el, showStatus);
 function selectTab(index) {
   if (index === 0) simulator?.release();
+  else if (active && !disconnecting) {
+    const tracking = satellitePanel.shutdown();
+    if (tracking) void livePanel.stopTuning().catch(() => {});
+  }
   tabs.forEach((tab, position) => {
     const selected = position === index;
     tab.setAttribute('aria-selected', String(selected));

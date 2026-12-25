@@ -61,6 +61,39 @@ td:nth-child(3) { font-variant-numeric: tabular-nums; }
 .reports li { display: grid; gap: 5px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .reports strong { font-size: .94rem; }
 .reports a { color: var(--accent); font-variant-numeric: tabular-nums; }
+.radio-nav { display: flex; flex-wrap: wrap; gap: 7px 18px; margin: 0 0 16px; }
+.radio-nav a { color: var(--accent); font-weight: 650; font-size: .92rem; text-underline-offset: 3px; }
+.control-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr)); gap: 10px 14px; }
+.control-grid label, .control-grid h2 { margin: 0; }
+.control-grid input, .control-grid select { display: block; width: 100%; margin-top: 4px; }
+.span-all { grid-column: 1/-1; }
+.control-grid .buttons { margin: 5px 0; }
+.subpanel { border-top: 1px solid var(--line); padding-top: 11px; margin-top: 12px; }
+.subpanel summary { color: #285341; cursor: pointer; font-weight: 700; }
+.subpanel[open] summary { margin-bottom: 12px; }
+.option-row { display: flex; gap: 8px 15px; flex-wrap: wrap; align-items: center; }
+.option-row label { display: flex; gap: 6px; align-items: center; margin: 0; }
+.option-row input { min-height: auto; }
+.live-lcd {
+  background: #d7e3c8; border: 5px solid #2a3b35; border-radius: 10px;
+  color: #1e372b; padding: 9px 12px; margin: 0 0 14px; font-variant-numeric: tabular-nums;
+}
+.vfo-line { display: grid; grid-template-columns: 1.6em minmax(0, 1fr) auto; align-items: center; gap: 5px 8px; padding: 6px; }
+.vfo-line + .vfo-line { border-top: 1px solid #a7b69e; }
+.vfo-line[data-selected="true"] { background: #bacaaf; border-radius: 3px; }
+.vfo-line strong { font: 700 clamp(1.25rem, 4vw, 1.8rem)/1.1 ui-monospace, monospace; }
+.vfo-line small { grid-column: 2/-1; overflow-wrap: anywhere; }
+.lcd-status { display: flex; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; font-size: .79rem; margin: 8px 6px 0; }
+.channel-actions { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; margin-bottom: 9px; }
+.channel-actions label { margin: 0; }
+.channel-actions input { display: block; width: min(54vw, 15em); margin-top: 3px; }
+.table-scroll button { min-height: 34px; padding: 4px 9px; }
+dialog { border: 1px solid var(--line); border-radius: 14px; padding: 18px; width: min(94vw, 570px); color: inherit; }
+dialog::backdrop { background: #15282266; }
+#recordings audio { width: min(100%, 340px); }
+#sstv-image { width: min(100%, 480px); margin: 8px 0; border-radius: 5px; display: block; }
+.sat-reading { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin: 14px 0; }
+#sat-sky { width: min(100%, 228px); height: auto; }
 .sim-layout {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(0, .85fr);

@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: MIT
+import { BrowserAudioSink, RadioAudio, pcmBytes } from './core/audio.mjs';
+import { formatMHz, parseMHz } from './core/encoding.mjs';
+import { deleteRecording, openRecordings, recentRecordings, storeRecording } from './core/recordings.mjs';
+import { MobileBluetooth } from './protocol/mobile.mjs';
+
+export function bindLivePanel(el, showStatus) {
+  let session, snapshot, selected = false, polling, updating;
+  let manualRequest = false;
+  let manualTune = false, satTuning = false, shortwave = false, shuttingDown = false;
+  let audioLink, audioPending = false, audioTransition = false;
+  let liveUnavailable = false;
+  const shortwavePane = el('shortwave-panel');
+  const audioPower = el('audio-power'), audioRecord = el('audio-record');
+  const liveNote = el('live-note'), swNote = el('sw-note');
+  const recordingList = el('recordings');
+  const records = [];
+  const archive = openRecordings();
+  const recordingWrites = new Map();
+  const browserSink = new BrowserAudioSink();
+  const nativeAudio = MobileBluetooth.platform === 'android';
+  const nativeSink = {
+    push(samples, gap) {
+      if (el('audio-play').checked || el('audio-sstv').checked)
+        audioLink?.notify('audio-pcm', { data: MobileBluetooth.base64(pcmBytes(samples)), gap });
+    },
+    clear() { audioLink?.notify?.('audio-clear'); },
+  };
+  const settings = () => ({
+    play: el('audio-play').checked, sstv: nativeAudio && el('audio-sstv').checked,
+  });
+  const audio = new RadioAudio({
+    sink: nativeAudio ? nativeSink : browserSink,
+    onUpdate: renderAudio,
+    onRecording: addRecording,
+  });
+
+  function renderAudio() {
+    audioPower.textContent = audio.active ? '关闭接收音频' : '开启接收音频';
+    audioPower.disabled = audioPending || !session?.live || session.mode !== 'stock' || shortwave;
+    audioRecord.disabled = audioPending || !audio.active;
+    audioRecord.textContent = audio.manual ? '结束录音' : '手动录音';
+    el('audio-counts').textContent = audio.active ?
+      `${audio.open ? '正在接收' : '等待静噪打开'} · ${audio.received} 帧 · 缺失 ${audio.lost} 帧` : '';
+    el('audio-note').textContent = session?.mode !== 'stock' ?
+      '接收音频需要原厂 APRS 上报模式。' : audio.active ?
+        audio.autoRecord ? '收到来话时自动保存录音。' : '已开启接收音频。' : '';
+    el('sw-form').querySelector('[type="submit"]').disabled = audio.active || audioPending || !session?.live;
+  }
+
+  function displayRecording(record) {
+    if (records.some(item => item.id === record.id)) return;
+    const url = URL.createObjectURL(record.blob);
+    const row = document.createElement('li');
+    const title = document.createElement('strong');
+    title.textContent = `${new Date(record.time).toLocaleTimeString('zh-CN', { hour12: false })} · ${record.seconds.toFixed(1)} 秒`;
+    const player = document.createElement('audio');
+    player.controls = true;
+    player.preload = 'none';
+    player.src = url;
+    player.addEventListener('play', () => {
+      for (const item of records) if (item.player !== player) item.player.pause();
+    });
+    const actions = document.createElement('div');
+    actions.className = 'option-row';
+    const save = document.createElement('button');
+    save.className = 'secondary';
+    save.type = 'button';
+    save.textContent = '保存 WAV';
+    save.addEventListener('click', () => saveMedia(record.blob, record.name));
+    actions.append(save);
+    if (nativeAudio) {
+      const decode = document.createElement('button');
+      decode.className = 'secondary';
+      decode.type = 'button';
+      decode.textContent = '解码 SSTV';
+      decode.addEventListener('click', async () => {
+        try {
+          await MobileBluetooth.withFile('sstv-decode-wav', record.blob, record.name);
+          selectSstvResult();
+        } catch (error) { showStatus(el('audio-note'), error.message, true); }
+      });
+      actions.append(decode);
+    }
+    const remove = document.createElement('button');
+    remove.className = 'secondary';
+    remove.type = 'button';
+    remove.textContent = '移除';
+    const item = { id: record.id, row, player, url, time: record.time };
+    remove.addEventListener('click', async () => {
+      try {
+        await recordingWrites.get(item.id);
+        await deleteRecording(await archive, item.id);
+        removeRecording(item);
+      } catch (error) { showStatus(liveNote, error.message, true); }
+    });
+    actions.append(remove);
+    row.append(title, player, actions);
+    const insert = records.findIndex(existing => existing.time < item.time);
+    if (insert === -1) {
+      records.push(item);
+      recordingList.append(row);
+    } else {
+      records[insert].row.before(row);
+      records.splice(insert, 0, item);
+    }
+    if (records.length > 12) removeRecording(records.at(-1));
+    el('recordings-card').hidden = false;
+  }
+
+  function addRecording(record) {
+    const saved = { ...record, id: `${record.time}-${crypto.getRandomValues(new Uint32Array(1))[0]}` };
+    displayRecording(saved);
+    const write = archive.then(db => storeRecording(db, saved))
+      .catch(error => showStatus(liveNote, error.message, true))
+      .finally(() => recordingWrites.delete(saved.id));
+    recordingWrites.set(saved.id, write);
+  }
+
+  void archive.then(recentRecordings).then(clips => clips.forEach(displayRecording));
+
+  function removeRecording(item) {
+    item.player.pause();
+    URL.revokeObjectURL(item.url);
+    item.row.remove();
+    records.splice(records.indexOf(item), 1);
+    el('recordings-card').hidden = !records.length;
+  }
+
+  async function saveMedia(blob, name) {
+    try {
+      if (MobileBluetooth.available) {
+        await MobileBluetooth.withFile('save-media', blob, name);
+      } else {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      }
+    } catch (error) { showStatus(liveNote, error.message, true); }
+  }
+
+  function selectSstvResult() {
+    el('sstv-result').hidden = false;
+    el('sstv-result').scrollIntoView({ block: 'nearest' });
+  }
+
+  let sstvPng;
+  el('sstv-card').hidden = !nativeAudio;
+  if (nativeAudio) el('sstv-card').append(el('sstv-result'));
+  el('sstv-import').addEventListener('change', async event => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      if (file.size < 44 || file.size > 10_000_000) throw Error('WAV 录音大小不符');
+      await MobileBluetooth.withFile('sstv-decode-wav', file, 'K10-SSTV-input.wav');
+      selectSstvResult();
+    } catch (error) {
+      showStatus(el('sstv-note'), error.message, true);
+      selectSstvResult();
+    }
+  });
+  globalThis.addEventListener('k10-media', ({ detail }) => {
+    if (!detail) return;
+    if (detail.error) {
+      showStatus(el('sstv-note'), detail.error, true);
+      el('sstv-result').hidden = false;
+    } else if (detail.image) {
+      el('sstv-result').hidden = false;
+      el('sstv-image').src = 'data:image/png;base64,' + detail.image;
+      el('sstv-image').hidden = el('sstv-save').hidden = false;
+      sstvPng = new Blob([Uint8Array.from(atob(detail.image), ch => ch.charCodeAt(0))], { type: 'image/png' });
+      showStatus(el('sstv-note'), `${detail.mode} · ${detail.width} × ${detail.height}`);
+    } else if (detail.progress) {
+      el('sstv-result').hidden = false;
+      showStatus(el('sstv-note'), detail.progress);
+    }
+  });
+  el('sstv-save').addEventListener('click', () => {
+    if (sstvPng) void saveMedia(sstvPng, `K10-SSTV-${Date.now()}.png`);
+  });
+  el('sstv-option').hidden = !nativeAudio;
+
+  const idlePrompt = () => {
+    if (!session) return '通过蓝牙连接 8.01.53 工作台固件后可用。';
+    if (session.locked) return '此手台启用了写频密码。';
+    if (!session.identity) return '当前连接使用仅接收上报模式。';
+    if (session.transport.kind !== 'ble') return '实时控制和接收音频使用蓝牙。USB 可读写信道。';
+    return '手台未返回实时状态。请检查工作台固件和配套 NOR 资源。';
+  };
+
+  function bind(next) {
+    clearTimeout(polling);
+    audio.stop();
+    audioLink?.notify?.('audio-setup', { enabled: false });
+    audioLink = null;
+    session = next;
+    snapshot = null;
+    manualTune = satTuning = shortwave = shuttingDown = audioPending = audioTransition = liveUnavailable = selected = false;
+    manualRequest = false;
+    el('live-controls').hidden = true;
+    el('vfo-display').hidden = el('tune-form').hidden = el('shortwave-panel').hidden = false;
+    el('refresh-live').hidden = true;
+    el('restore-tune').disabled = true;
+    el('sw-close').disabled = true;
+    showStatus(liveNote, idlePrompt());
+    renderAudio();
+  }
+
+  function showSnapshot(state) {
+    snapshot = state;
+    el('live-controls').hidden = false;
+    el('refresh-live').hidden = false;
+    if (!selected && !manualTune && !satTuning) el('tune-side').value = String(state.selected);
+    const sides = ['vfo-a', 'vfo-b'], names = ['FM', 'AM', 'SSB', 'CW'];
+    for (const [i, side] of state.sides.entries()) {
+      const row = el(sides[i]);
+      const badge = document.createElement('span'), frequency = document.createElement('strong');
+      const status = document.createElement('span'), label = document.createElement('small');
+      badge.textContent = i === 0 ? 'A' : 'B';
+      frequency.textContent = side.rx ? formatMHz(side.rx).slice(0, -1) : '—';
+      status.textContent = names[side.modulation] ?? '';
+      label.textContent = [
+        side.channel === null ? 'VFO' : `CH ${side.channel}`, side.name,
+        side.bandwidth === 1 ? '窄带' : '宽带',
+        ['低功率', '高功率', 'TURBO'][side.power], `静噪 ${side.squelch}`, side.aprs ? 'APRS' : '',
+      ].filter(Boolean).join(' · ');
+      row.dataset.selected = String(i === state.selected);
+      row.replaceChildren(badge, frequency, status, label);
+    }
+    el('live-meter').textContent = `RSSI ${state.rssi} · 电量 ADC ${state.battery}`;
+    const gps = state.gps;
+    el('live-gps').textContent = gps.position ?
+      `${gps.position.latitude.toFixed(4)}, ${gps.position.longitude.toFixed(4)}${gps.position.altitude === null ? '' : ` · ${gps.position.altitude} m`}` :
+      gps.heard ? 'GPS 搜星' : gps.enabled ? '等待 GPS' : 'GPS 关闭';
+    el('restore-tune').disabled = satTuning || (state.control !== 1 && !manualTune);
+    if (!audioTransition && audio.active && !state.audio) {
+      audio.stop();
+      audioLink?.notify?.('audio-setup', { enabled: false });
+      void session?.transport.audioPriority?.(false);
+    }
+    if (state.control !== 1 && manualTune) {
+      manualTune = false;
+      showStatus(liveNote, '手台已恢复机身设置。');
+    }
+    shortwave = state.control === 2;
+    el('sw-close').disabled = !shortwave;
+    renderAudio();
+  }
+
+  async function refresh(initial = false, keep = false, pollAudio = false) {
+    const target = session;
+    if (!target || updating === target || shuttingDown) return;
+    if (target.transport.kind !== 'ble' || !target.identity || target.locked) return;
+    if (liveUnavailable && !initial) return;
+    if (audio.active && !initial && !manualTune && !pollAudio) return;
+    updating = target;
+    try {
+      if (manualTune && keep) {
+        try { await target.keepTuning(); }
+        catch (error) {
+          if (error.code !== 'RADIO_BUSY') throw error;
+          manualTune = false;
+          if (session === target) showStatus(liveNote, '手台已恢复机身设置。');
+        }
+      }
+      if (audio.active && !initial && !pollAudio) return;
+      const state = target.live ? await target.liveStatus() : await target.detectLive();
+      if (session !== target) return;
+      if (!state) {
+        liveUnavailable = true;
+        showStatus(liveNote, idlePrompt());
+        el('refresh-live').hidden = false;
+        return;
+      }
+      liveUnavailable = false;
+      showSnapshot(state);
+      if (initial) showStatus(liveNote, '工作台固件已连接。');
+    } catch (error) {
+      if (session === target) showStatus(liveNote, error.message, true);
+    } finally {
+      if (updating === target) updating = null;
+    }
+  }
+
+  function startPolling() {
+    const target = session;
+    let count = 0;
+    const tick = async first => {
+      if (!target || target !== session || target.closed) return;
+      if (first || !document.hidden) await refresh(first, !first, ++count % 3 === 0);
+      if (target === session && !target.closed) polling = setTimeout(() => void tick(false), 1750);
+    };
+    clearTimeout(polling);
+    void tick(true);
+  }
+
+  async function stopTuning(target = session) {
+    if (target?.live && !target.closed) await target.reload();
+    if (target === session) {
+      manualTune = false;
+      el('restore-tune').disabled = true;
+    }
+  }
+
+  async function tune(target, options, kind) {
+    if (!target?.live || target.closed) throw Error('请连接工作台固件的蓝牙');
+    if (satTuning && kind !== 'satellite') throw Error('请先停止卫星跟踪');
+    await target.tune(options);
+    if (session === target) {
+      manualTune = kind === 'manual';
+      el('restore-tune').disabled = kind === 'satellite';
+    }
+  }
+
+  async function shutdown(wasTracking = false) {
+    const target = session;
+    if (!target || target.closed) return;
+    shuttingDown = true;
+    clearTimeout(polling);
+    try {
+      if (audio.active || audioPending) await target.receiveAudio(false);
+      if (shortwave) await target.shortwave('stop');
+      if (manualTune || satTuning || wasTracking || snapshot?.control === 1) await stopTuning(target);
+    } finally {
+      audio.stop();
+      audioLink?.notify?.('audio-setup', { enabled: false });
+    }
+  }
+
+  function enterTracking() {
+    if (!session?.live || !snapshot || shortwave || shuttingDown || audioPending || manualRequest) return false;
+    const needsRestore = manualTune;
+    manualTune = false;
+    satTuning = true;
+    return { needsRestore, side: Number(el('tune-side').value) };
+  }
+
+  el('refresh-live').addEventListener('click', () => void refresh(true));
+  el('tune-side').addEventListener('change', () => {
+    selected = true;
+    const side = snapshot?.sides[Number(el('tune-side').value)];
+    if (side?.rx) el('tune-frequency').value = formatMHz(side.rx);
+  });
+  el('tune-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const target = session;
+    if (manualRequest) return;
+    manualRequest = true;
+    try {
+      await tune(target, {
+        hz: parseMHz(el('tune-frequency').value), side: Number(el('tune-side').value),
+        modulation: Number(el('tune-mod').value), bandwidth: Number(el('tune-bw').value),
+        squelch: el('tune-sql').value === '' ? null : el('tune-sql').valueAsNumber,
+      }, 'manual');
+      showStatus(liveNote, '临时接收频率已生效。');
+      if (!audio.active) await refresh();
+    } catch (error) { showStatus(liveNote, error.message, true); }
+    finally { manualRequest = false; }
+  });
+  el('restore-tune').addEventListener('click', async () => {
+    try {
+      await stopTuning();
+      showStatus(liveNote, '已恢复机身设置。');
+      if (!audio.active) await refresh();
+    } catch (error) { showStatus(liveNote, error.message, true); }
+  });
+
+  audioPower.addEventListener('click', async () => {
+    const target = session;
+    if (!target || audioPending) return;
+    const on = !audio.active;
+    audioPending = audioTransition = true;
+    renderAudio();
+    try {
+      if (on) {
+        audio.play = nativeAudio || el('audio-play').checked;
+        audio.autoRecord = el('audio-auto').checked;
+        if (!nativeAudio && audio.play) await browserSink.unlock();
+        audioLink = target.transport;
+        audioLink.notify?.('audio-setup', { enabled: true, ...settings() });
+        audio.start();
+      }
+      await target.receiveAudio(on);
+      if (!on) {
+        audio.stop();
+        audioLink?.notify?.('audio-setup', { enabled: false });
+      }
+      showStatus(el('audio-note'), on ? '已开启，等待来话。' : '接收音频已关闭。');
+    } catch (error) {
+      if (on || target.closed) {
+        audio.stop();
+        audioLink?.notify?.('audio-setup', { enabled: false });
+      }
+      showStatus(el('audio-note'), error.message, true);
+    } finally {
+      audioPending = audioTransition = false;
+      renderAudio();
+    }
+  });
+  el('audio-record').addEventListener('click', () => audio.setManual(!audio.manual));
+  el('audio-play').addEventListener('change', async event => {
+    audio.play = nativeAudio || event.target.checked;
+    if (audio.active && !nativeAudio && audio.play) {
+      try { await browserSink.unlock(); }
+      catch (error) { showStatus(el('audio-note'), error.message, true); }
+    }
+    audioLink?.notify?.('audio-options', settings());
+  });
+  el('audio-auto').addEventListener('change', event => {
+    audio.autoRecord = event.target.checked;
+    if (!audio.autoRecord && !audio.manual) audio.finishRecording();
+    renderAudio();
+  });
+  el('audio-sstv').addEventListener('change', () => audioLink?.notify?.('audio-options', settings()));
+
+  function swStatus(state) {
+    shortwave = state.active;
+    el('sw-close').disabled = !shortwave;
+    showStatus(swNote, !state.available ? '等不到短波状态，请检查配套 NOR 资源。' : !state.present ?
+      '手台未检测到 Si4732。' : state.active ?
+      `${['FM', 'AM', 'LSB', 'USB'][state.mode]} ${formatMHz(state.hz)} MHz · RSSI ${state.rssi} dBμV · SNR ${state.snr} dB` : 'Si4732 就绪。');
+    renderAudio();
+  }
+  function swBandwidth() {
+    const am = el('sw-mode').value === '1';
+    const list = am ? [6, 4, 3, 2, 1, 1.8, 2.5] : [1.2, 2.2, 3, 4, .5, 1];
+    el('sw-bandwidth').replaceChildren(...list.map((bw, index) => new Option(`${bw} kHz`, String(index))));
+    el('sw-bfo').disabled = am;
+  }
+  el('sw-mode').addEventListener('change', swBandwidth);
+  swBandwidth();
+  shortwavePane.addEventListener('toggle', async () => {
+    if (!shortwavePane.open || !session?.live || audio.active || satTuning) return;
+    try { swStatus(await session.shortwave('query')); }
+    catch (error) { showStatus(swNote, error.message, true); }
+  });
+  el('sw-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      if (!session || audio.active || satTuning) throw Error('请先停止音频或卫星跟踪');
+      if (manualTune) await stopTuning();
+      swStatus(await session.shortwave('tune', {
+        hz: parseMHz(el('sw-frequency').value), mode: Number(el('sw-mode').value),
+        bandwidth: Number(el('sw-bandwidth').value), bfo: el('sw-bfo').disabled ? 0 : el('sw-bfo').valueAsNumber,
+        agc: el('sw-agc').valueAsNumber, volume: el('sw-volume').valueAsNumber,
+      }));
+    } catch (error) { showStatus(swNote, error.message, true); }
+  });
+  el('sw-close').addEventListener('click', async () => {
+    try { if (session) swStatus(await session.shortwave('stop')); }
+    catch (error) { showStatus(swNote, error.message, true); }
+  });
+
+  return {
+    bind, startPolling, shutdown, tune, stopTuning,
+    onAudio: (command, data) => audio.feed(command, data),
+    gps: () => snapshot?.gps.position,
+    onSatelliteTracking: enabled => { satTuning = enabled; },
+    canTrack: () => Boolean(session?.live && !shortwave && !shuttingDown),
+    safeToEdit: () => !audio.active && !audioPending && !shortwave && !manualTune && !satTuning,
+    enterTracking,
+  };
+}
