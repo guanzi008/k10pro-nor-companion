@@ -55,4 +55,5 @@ open ios/K10ProCompanion.xcodeproj
 - `web/protocol/` 有 USB、BLE 和手机桥接接口，协议见 [protocol.md](protocol.md)。
 - `web/sim/` 有网页按键面板、回放数据和 Farad worker。
 - `node --test tests/protocol.test.mjs` 核对信道格式、两种连接资料、APRS 和 NMEA 分段及坏帧。
+- `node tests/arm-serial.mjs <仿真 Python> <8.01.49 归档目录>` 从两份本地 8.01.53 应用映像回放 USB 握手和读取信道。
 - `android/LICENSE` 和 `android/NOTICE` 保留 [f0c Android 源码](https://github.com/f0c/uv-k10-pro-firmware-custom/tree/44b53225f185380c2588606f801d3cbfa36adc77/android) 的许可和归属。Farad WASM 对应源码固定在 [fork 提交](https://github.com/guanzi008/farad/tree/e9c6f9e0b274efe32be2eb2dda9ad8707a10346a)。
