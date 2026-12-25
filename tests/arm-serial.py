@@ -6,7 +6,7 @@ import struct
 import sys
 
 from unicorn import UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0
 
 
 def main():
@@ -24,7 +24,7 @@ def main():
     sys.path.insert(0, str(args.archive.resolve() / 'applications'))
     import replay
     from display_panel import AppPanel
-    from usb_fragment import deliver
+    from usb_cdc import attach_usb
 
     def return_to_caller(cpu, *_):
         cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
@@ -34,13 +34,8 @@ def main():
         return_to_caller(cpu)
 
     class UsbPanel(AppPanel):
-        def capture_reply(self, cpu, *_):
-            endpoint, address, length = (cpu.reg_read(reg) for reg in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
-            if endpoint == 0x81 and 0 < length <= 384:
-                data = bytes(cpu.mem_read(address, length))
-                if data.startswith(b'\xab\xcd'):
-                    self.upload_replies.append(data)
-            return_to_caller(cpu)
+        def capture_reply(self, *_):
+            pass
 
     directory = args.firmware / 'build'
     if args.companion:
@@ -48,11 +43,12 @@ def main():
     panel = UsbPanel((directory / f'{args.variant}.raw').read_bytes(), replay.fixture())
     for address, callback in [(0x0801BA20, read_clocks), (0x0801A348, return_to_caller)]:
         panel.uc.hook_add(UC_HOOK_CODE, callback, begin=address, end=address)
+    usb = attach_usb(args.archive, panel)
 
     for line in sys.stdin:
         chunk = bytes.fromhex(line)
         assert 0 < len(chunk) <= 64
-        response = deliver(replay, panel, chunk)
+        response = usb.transfer(chunk)
         print(response.hex() if response else '-', flush=True)
 
 

@@ -8,30 +8,42 @@ import { RadioSession } from '../web/protocol/radio.mjs';
 import { ByteQueue, DEFAULT_K8_BLE_PROFILE } from '../web/protocol/transports.mjs';
 import { decodeAudio, RadioAudio } from '../web/core/audio.mjs';
 
-export function armBle(python, archive, variant, legacy = false) {
+export function armBle(python, archive, variant, { legacy = false, install = false, mtu = 20 } = {}) {
   const queue = new ByteQueue();
   const fixture = fileURLToPath(new URL('./arm-ble.py', import.meta.url));
-  const child = spawn(python, [fixture, archive, variant, ...(legacy ? ['--legacy'] : [])],
+  const child = spawn(python, [fixture, archive, variant, ...(legacy ? ['--legacy'] : []),
+    ...(install ? ['--install'] : [])],
     {stdio: ['pipe', 'pipe', 'inherit']});
   const exited = once(child, 'exit');
   const lines = createInterface({input: child.stdout});
+  const ready = install ? new Promise((resolve, reject) => {
+    lines.once('line', line => line === '# ready' ? resolve() : reject(Error(line)));
+    child.once('error', reject);
+    child.once('exit', code => reject(Error('ARM initialization exited '+code)));
+  }) : Promise.resolve();
   child.on('error', error => queue.close(error));
   child.on('exit', () => queue.close());
   child.stdin.on('error', error => queue.close(error));
   lines.on('line', line => {
-    if (line === '-') return;
+    if (line === '-' || line === '# ready') return;
     const bytes = Buffer.from(line, 'hex');
     for (let at = 0; at < bytes.length; at += 17) queue.push(bytes.subarray(at, at + 17));
   });
   const send = value => new Promise((resolve, reject) => child.stdin.write(value + '\n',
     error => error ? reject(error) : resolve()));
+  async function write(bytes) {
+    for (let at = 0; at < bytes.length; at += mtu) {
+      await send(Buffer.from(bytes.subarray(at, at + mtu)).toString('hex'));
+    }
+  }
   return {
     transport: {
       kind: 'ble', protocolProfile: DEFAULT_K8_BLE_PROFILE, read: () => queue.read(),
-      write: bytes => send(Buffer.from(bytes).toString('hex')),
+      write,
       close: () => child.stdin.end(),
     },
     send,
+    ready,
     async close() {
       child.stdin.end();
       assert.equal((await exited)[0], 0);
@@ -41,10 +53,11 @@ export function armBle(python, archive, variant, legacy = false) {
 }
 
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
-  const [python, archive] = process.argv.slice(2);
+  const [python, archive, flag] = process.argv.slice(2);
   if (!python || !archive) throw Error('node tests/arm-ble.mjs <python-with-unicorn> <archive>');
   for (const variant of ['main', 'mainDirect', 'legacy']) {
-    const fixture = armBle(python, archive, variant === 'legacy' ? 'main' : variant, variant === 'legacy');
+    const legacy = variant === 'legacy';
+    const fixture = armBle(python, archive, legacy ? 'main' : variant, { legacy, install: !legacy && flag === '--install' });
     let captured, resolveRecording;
     const recording = new Promise(resolve => { resolveRecording = resolve; });
     const recorder = new RadioAudio({ sink: { push() {}, clear() {} }, onRecording: resolveRecording });
@@ -55,6 +68,7 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
       },
     });
     try {
+      await fixture.ready;
       assert.equal(await session.identify(), '8.01.53');
       const status = await session.detectLive();
       if (variant === 'legacy') {

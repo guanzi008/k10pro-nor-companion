@@ -16,7 +16,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 
 class Stock53ArmTest {
-    @Test(timeout = 60000)
+    @Test(timeout = 180000)
     fun nativeFramesMatchBothWorkbenchVariants() {
         val python = System.getenv("K10_ARM_PY")
         val archive = System.getenv("K10_ARM_ARCHIVE")
@@ -26,13 +26,16 @@ class Stock53ArmTest {
         val appDirectory = File(".").canonicalFile
         val fixture = appDirectory.resolve("../../tests/arm-ble.py").canonicalFile
         assertTrue(fixture.exists())
+        val install = System.getenv("K10_ARM_INSTALL") == "1"
         for (variant in listOf("main", "mainDirect")) {
-            val cpu = ProcessBuilder(listOf(executable, fixture.path, archivePath, variant))
+            val args = listOf(executable, fixture.path, archivePath, variant)
+            val cpu = ProcessBuilder(if (install) args + "--install" else args)
                 .redirectError(ProcessBuilder.Redirect.INHERIT).start()
             try {
                 cpu.outputStream.bufferedWriter().use { toRadio ->
                     cpu.inputStream.bufferedReader().use { fromRadio ->
                         val parser = K10Protocol.StreamParser()
+                        if (install) assertEquals("# ready", fromRadio.readLine())
                         fun exchange(line: String): List<K10Protocol.DecodedFrame> {
                             toRadio.write(line)
                             toRadio.newLine()
@@ -40,10 +43,12 @@ class Stock53ArmTest {
                             val reply = checkNotNull(fromRadio.readLine()) { "$variant firmware fixture exited" }
                             if (reply == "-") return emptyList()
                             return reply.chunked(2).map { it.toInt(16).toByte() }.chunked(17)
-                                .flatMap { parser.append(it.toByteArray(), allowPlaceholder = false) }
+                                .flatMap { parser.append(it.toByteArray(), allowPlaceholder = true) }
                         }
                         fun command(wire: ByteArray, expected: Int): ByteArray {
-                            val reply = exchange(wire.joinToString("") { "%02x".format(it.toInt() and 255) }).single()
+                            val reply = K10Protocol.bleChunks(wire, 20).flatMap { chunk ->
+                                exchange(chunk.joinToString("") { "%02x".format(it.toInt() and 255) })
+                            }.single()
                             assertEquals(variant, expected, reply.cmd)
                             return reply.body
                         }
@@ -101,6 +106,11 @@ class Stock53ArmTest {
                         assertEquals(true, K10AudioStatus.decode(statusEvents.first().body)?.open)
                         assertEquals(false, K10AudioStatus.decode(statusEvents.last().body)?.open)
                         assertFalse(audio(0).on)
+                        assertTrue(exchange("disconnect").isEmpty())
+                        assertTrue(exchange("reconnect").isEmpty())
+                        assertEquals("8.01.53", command(K10Protocol.makeHandshake(),
+                            K10Protocol.REP_HANDSHAKE).readCString(0, 16))
+                        assertEquals("中文回读", Stock53.ChannelRecord(readChannel(), 2).decode(0).name)
                     }
                 }
                 assertTrue(cpu.waitFor(5, TimeUnit.SECONDS))

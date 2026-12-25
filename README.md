@@ -62,5 +62,6 @@ open ios/K10ProCompanion.xcodeproj
 - `node tests/arm-serial.mjs <仿真 Python> <8.01.49 归档目录>` 从两份本地 8.01.53 应用映像回放 USB 握手和读取信道。
 - `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录>` 把客户端帧送入工作台固件的 BLE 串口接收环，核对调频恢复、写频回读、短波和 WAV。
 - `tests/browser-radio.mjs` 用 Playwright 将移动宽度下的页面连接到同一 ARM 仿真。可用 `K10_PLAYWRIGHT` 指定 Playwright 模块、`K10_CHROMIUM` 指定浏览器。
-- 设置 `K10_ARM_PY` 为包含 Unicorn 的 Python 路径、`K10_ARM_ARCHIVE` 为 8.01.49 仿真归档目录后运行 `testDebugUnitTest`。Kotlin 客户端会向两种本地工作台映像回放真实 BLE 握手和收发帧，验证中文信道、GPS、调频恢复、短波及 ADPCM。
+- 设置 `K10_ARM_PY` 为包含 Unicorn 的 Python 路径、`K10_ARM_ARCHIVE` 为 8.01.49 仿真归档目录后运行 `testDebugUnitTest`。加上 `K10_ARM_INSTALL=1` 时，先回放两版 CPS 刷写、普通 USB 枚举与配套资源补装，再用同一块模拟板接收 Kotlin 客户端以 20 B 分段发送的真实帧。回复来自手台 UART，覆盖握手、断开重连、中文信道、GPS、调频、短波和 ADPCM。
+- `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录> --install` 运行相同的固件安装联测，用网页协议读写。 `node tests/browser-radio.mjs <仿真 Python> <归档目录> mainDirect --install` 进一步使用 Chromium 界面和模拟的 GATT 设备。测试覆盖控制层和固件指令，实际蓝牙模块与手机射频链路需要真机验证。
 - `android/LICENSE` 和 `android/NOTICE` 保留 [f0c Android 源码](https://github.com/f0c/uv-k10-pro-firmware-custom/tree/44b53225f185380c2588606f801d3cbfa36adc77/android) 的许可和归属。Farad WASM 对应源码固定在 [fork 提交](https://github.com/guanzi008/farad/tree/e9c6f9e0b274efe32be2eb2dda9ad8707a10346a)。

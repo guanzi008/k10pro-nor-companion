@@ -3,18 +3,48 @@
 from pathlib import Path
 import math
 import struct
+import subprocess
 import sys
 
 from unicorn import UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1
+from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "firmware"))
-from test_companion import (DMA_BUFFER, DMA_COUNT, PA6, RF_AUDIO, SI_PRESENT, SI_RX,
-                            SI_TX, Radio, fixture, framed)
+from test_companion import (BLE_DMA, BLE_RING, BLE_TAIL, DMA_BUFFER, DMA_COUNT, OUT, PA6, RF_AUDIO,
+                            SI_PRESENT, SI_RX, SI_TX, Radio, fixture, fnv, r)
+from usb_cdc import attach_usb
 
 
 variant = sys.argv[2]
-board = Radio(variant, fixture(assets="--legacy" not in sys.argv))
+install = "--install" in sys.argv
+if install:
+    # Run the original USB loader and feed its verified result into the
+    # application stage. The NOR persists between USB and BLE stages.
+    archive = Path(sys.argv[1]).resolve()
+    installed = subprocess.check_output([sys.executable, "-c", """
+from pathlib import Path
+from runpy import run_path
+import sys
+loader = run_path(str(Path(sys.argv[1]) / 'si4732-fm/build.py'))
+stock = loader['BOOTLOADER'].read_bytes()
+package = loader['unpack_firmware'](Path(sys.argv[2]).read_bytes())
+layout = run_path(str(loader['V6'] / 'k10pro-fonts.py'))
+installed, report = loader['flash_replay'](stock, package, 1, layout,
+                                         loader['STOCK_STARTUP'], entry_label='stock_startup')
+assert report['application_readback_matches'] and report['resident_bootloader_and_identity_unchanged']
+sys.stdout.buffer.write(installed[8192:8192+len(package.raw)])
+""", str(archive), str(OUT / f"{variant}-CPS.bin")])
+    assert installed == (OUT / f"{variant}.raw").read_bytes()
+
+
+class WorkbenchRadio(Radio):
+    def capture_reply(self, *_):
+        # The USB endpoint simulator consumes the stock reply FIFO.
+        pass
+
+
+board_class = WorkbenchRadio if install else Radio
+board = board_class(variant, fixture(assets=not install and "--legacy" not in sys.argv))
 board.put(SI_PRESENT, 1)
 board.loop()
 board.nor[24:40] = "本地中继".encode("gb2312").ljust(16, b"\0")
@@ -22,6 +52,42 @@ board.put(0x2000241f, 1)
 board.put(0x2000017c, 1)
 board.uc.mem_write(0x200022f8, struct.pack("<IbbBBIIi", 125933, ord("N"), ord("E"), 3, 0,
                                           31123333, 121234567, 19))
+if install:
+    usb = attach_usb(sys.argv[1], board)
+    sequence = 0
+
+    def installer_request(op, data=b"", sector=0):
+        global sequence
+        sequence += 1
+        payload = struct.pack("<BBH", op, sector, sequence) + data
+        reply = usb.transfer(r.frame(struct.pack("<HH", 0x4b80, len(payload)) + payload))
+        assert reply and reply[:2] == b"\xab\xcd"
+        body = bytes(value ^ r.XOR[i % 16] for i, value in enumerate(reply[4:-2]))
+        assert body[:2] == b"\x81\x4b" and body[4:12] == struct.pack("<BBHBBH",op,sector,sequence,0,15,16)
+        return body[12:-2]
+
+    system, companion, text = [(OUT / name).read_bytes() for name in
+                               ("system.bin", "companion.bin", "aprs-text.bin")]
+    assert installer_request(255) == struct.pack("<II", fnv(system), fnv(companion))
+    for offset in range(0, len(system), 256):
+        installer_request(32 + offset//256, bytes(4) + system[offset:offset+256])
+    for check, program, resource in ((51,52,companion),(49,50,text)):
+        for offset in range(0,len(resource),256):
+            sector, start = divmod(offset,4096)
+            pointer = struct.pack("<I",start)
+            page = resource[offset:offset+256]
+            expected = struct.pack("<I",fnv(page))
+            if installer_request(check,pointer,sector) != expected:
+                installer_request(program,pointer+page,sector)
+                assert installer_request(check,pointer,sector)==expected
+    assert board.nor[0x304000:0x305000] == system
+    assert board.nor[0x305000:0x30d000] == text
+    assert board.nor[0x30d000:0x30f000] == companion
+    for slot in range(16):
+        installer_request(0, sector=slot)
+    for hook in usb.hooks:
+        board.uc.hook_del(hook)
+    board.data.clear()
 
 last_si = b""
 frequency = 0
@@ -48,14 +114,11 @@ def si_receive(cpu, *_):
 for pc, hook in ((SI_TX, si_send), (SI_RX, si_receive), (0x0801D890, board.delay)):
     board.uc.hook_add(UC_HOOK_CODE, hook, begin=pc, end=pc)
 
-def rtc_ready(cpu, *_):
-    cpu.reg_write(UC_ARM_REG_R0, 0)
-    cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+# Model the RTC synchronization flag instead of skipping either RTC routine.
+board.put_u32(0x40002804, 1 << 5)
 
-
-# Complete RTC peripheral handshakes while the original HELLO handler runs.
-for pc in (0x0801BA50, 0x0801BA98):
-    board.uc.hook_add(UC_HOOK_CODE, rtc_ready, begin=pc, end=pc)
+if install:
+    print("# ready", flush=True)
 
 
 def audio_blocks():
@@ -71,16 +134,44 @@ def audio_blocks():
     board.put(RF_AUDIO, 0)
     board.gpio.registers["A"][20] &= ~PA6
     board.direct_tick()
-    return board.replies()
+    return drain()
+
+
+def drain():
+    wire = bytes(board.data)
+    board.data.clear()
+    return wire
+
+
+def link_state(connected):
+    board.put(0x20000162, 3 if connected else 2)
+    if not connected:
+        cursor = (200-board.u32(BLE_DMA))%200
+        board.uc.mem_write(BLE_TAIL, struct.pack("<H", cursor))
+    board.direct_tick()
+    return drain()
 
 
 for line in sys.stdin:
     item = line.strip()
     if item == "audio":
-        replies = audio_blocks()
+        reply = audio_blocks()
     elif item == "settle":
         board.wait(155)
-        replies = board.replies()
+        reply = drain()
+    elif item == "disconnect":
+        reply = link_state(False)
+    elif item == "reconnect":
+        reply = link_state(True)
     else:
-        replies = board.inject(bytes.fromhex(item))
-    print(b"".join(framed(command, payload) for command, payload in replies).hex() or "-", flush=True)
+        # Feed the UART DMA ring just as a forwarding BLE module would do.
+        # Keep the firmware's own CRC and packet length untouched on return.
+        data = bytes.fromhex(item)
+        cursor = (200-board.u32(BLE_DMA))%200
+        for byte in data:
+            board.put(BLE_RING+cursor,byte)
+            cursor = (cursor+1)%200
+        board.put_u32(BLE_DMA,200-cursor)
+        board.loop()
+        reply = drain()
+    print(reply.hex() or "-", flush=True)

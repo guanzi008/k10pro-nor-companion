@@ -6,7 +6,8 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { armBle } from './arm-ble.mjs';
 
-const [python, archive] = process.argv.slice(2);
+const [python, archive, variant = 'main', ...flags] = process.argv.slice(2);
+const publicUrl = flags.find(value => value.startsWith('https://'));
 if (!python || !archive) throw Error('node tests/browser-radio.mjs <python-with-unicorn> <archive>');
 const { chromium } = process.env.K10_PLAYWRIGHT
   ? await import(pathToFileURL(process.env.K10_PLAYWRIGHT))
@@ -33,9 +34,9 @@ const browser = await chromium.launch({
   args: ['--no-sandbox'],
 });
 const page = await browser.newPage({ viewport: {width:390, height:844}, isMobile:true, hasTouch:true });
-const fixture = armBle(python, archive, 'main');
+const fixture = armBle(python, archive, variant, { install: flags.includes('--install') });
 const faults = [];
-let writes = 0, retired = false;
+let writes = 0, retired = false, dropWrite = 0;
 page.on('pageerror', error => faults.push(error.message));
 
 const play = (async () => {
@@ -47,7 +48,15 @@ const play = (async () => {
     }
   } catch (error) { if (!retired) faults.push(error.message); }
 })();
-await page.exposeFunction('writeRadio', async data => { writes++; await fixture.transport.write(Uint8Array.from(data)); });
+await page.exposeFunction('writeRadio', async data => {
+  assert.ok(data.length <= 20, 'The modeled GATT adapter only accepts the default ATT payload');
+  writes++;
+  if (dropWrite && --dropWrite === 0) {
+    await fixture.send('disconnect');
+    throw Error('GATT link lost during a partial request');
+  }
+  await fixture.send(Buffer.from(data).toString('hex'));
+});
 await page.addInitScript(() => {
   const rx = new EventTarget(), tx = {};
   rx.properties = { notify:true };
@@ -70,9 +79,10 @@ await page.addInitScript(() => {
 });
 
 try {
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await fixture.ready;
+  await page.goto(publicUrl ?? `http://127.0.0.1:${server.address().port}/`);
   await page.click('#ble');
-  await page.waitForFunction(() => document.querySelector('#vfo-a').innerText.includes('本地中继'));
+  await page.waitForFunction(() => document.querySelector('#vfo-a').innerText.includes('本地中继'), {timeout:70000});
   await page.fill('#tune-frequency', '145.52500');
   await page.selectOption('#tune-side', '1');
   await page.fill('#tune-frequency', '145.52500');
@@ -110,6 +120,18 @@ try {
   assert.match((await download).suggestedFilename(), /\.wav$/);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
+  await page.click('#disconnect');
+  await page.waitForFunction(() => document.querySelector('#radio-status').innerText === '已断开');
+  await fixture.send('disconnect');
+  await fixture.send('reconnect');
+  dropWrite = 2;
+  await page.click('#ble');
+  await page.waitForFunction(() => document.querySelector('#radio-status').innerText.includes('GATT link lost'));
+  await fixture.send('reconnect');
+  await page.click('#ble');
+  await page.waitForFunction(() => document.querySelector('#radio-status').innerText.includes('已连接 · 8.01.53'));
+  await page.click('#read-channels');
+  await page.waitForFunction(() => document.querySelector('#channel-rows').innerText.includes('中文回放'));
   await page.click('#disconnect');
   await page.waitForFunction(() => document.querySelector('#radio-status').innerText === '已断开');
   await page.check('#passive');
