@@ -35,7 +35,7 @@ private struct Workbench: UIViewRepresentable {
 }
 
 private final class WorkbenchAssets: NSObject, WKURLSchemeHandler {
-    private let types = ["html": "text/html", "mjs": "text/javascript", "css": "text/css", "wasm": "application/wasm"]
+    private let types = ["html": "text/html", "mjs": "text/javascript", "css": "text/css", "json": "application/json"]
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url, url.host == "workbench",

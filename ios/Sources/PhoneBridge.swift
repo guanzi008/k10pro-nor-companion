@@ -22,6 +22,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == "k10app",
+              message.frameInfo.request.url?.host == "workbench",
               let request = message.body as? [String: Any], let action = request["action"] as? String,
               let token = request["session"] as? String, !token.isEmpty, token.count <= 64 else { return }
         if action == "disconnect", session == token { disconnect(); return }
@@ -50,7 +51,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         choices.removeAll()
         startedScan = true
         central.scanForPeripherals(withServices: nil)
-        // Give two advertising intervals a chance to populate the chooser.
+        // Collect advertisements before opening the native device chooser.
         let token = session
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self, self.session == token, self.startedScan else { return }

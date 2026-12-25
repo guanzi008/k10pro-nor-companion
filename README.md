@@ -16,7 +16,7 @@
 | BLE 读取信道、原厂 APRS、KISS、GPS/NMEA | 传输与分帧已回放，等待物理手台验收 |
 | 网页按键和 LCD | 离线回放可用，真机镜像需要固件提供接口 |
 | Android | APK 已构建，可安装在 Android 8.0 以上设备 |
-| iOS | iOS 16+，使用 Core Bluetooth。GitHub Actions 构建模拟器 App，真机安装需 Xcode 签名 |
+| iOS | iOS 16+，使用 Core Bluetooth。模拟器构建已通过，真机安装需 Xcode 签名 |
 
 ## 离线模拟
 
@@ -31,7 +31,7 @@ bash scripts/build-web.sh ../farad
 python3 -m http.server 8080 --directory web
 ```
 
-回放文件由 [capture-replay.py](scripts/capture-replay.py) 生成，使用同级 `firmware`、`plugins` 和本地 8.01.49 仿真夹具。仓库内仅包含公开界面的回放画面。模拟所需的应用映像以固件仓库的本地构建输出为准。
+回放文件由 [capture-replay.py](scripts/capture-replay.py) 生成，使用同级 `firmware`、`plugins` 和本地 8.01.49 仿真夹具。模拟所需的应用映像以固件仓库的本地构建输出为准。
 
 ## 构建 App
 
