@@ -18,7 +18,7 @@
   <main class="wrap">
     <div class="modebar" role="tablist" aria-label="工作模式">
       <button id="tab-radio" type="button" role="tab" aria-controls="radio" aria-selected="true">连接真机</button>
-      <button id="tab-sim" type="button" role="tab" aria-controls="sim" aria-selected="false" tabindex="-1">离线模拟</button>
+      <button id="tab-sim" type="button" role="tab" aria-controls="sim" aria-selected="false" tabindex="-1">仿真模式</button>
     </div>
     <section id="radio" role="tabpanel" aria-labelledby="tab-radio">
       <div class="panels">
@@ -74,33 +74,49 @@
       </section>
     </section>
     <section id="sim" role="tabpanel" aria-labelledby="tab-sim" hidden>
-      <div class="panels sim-panels">
+      <div class="sim-layout">
+        <section class="radio-panel" aria-label="UV-K10 Pro 仿真面板">
+          <div class="handset" id="handset" data-display="off">
+            <div class="radio-top">
+              <span class="radio-antenna" aria-hidden="true"></span>
+              <span class="radio-cap" aria-hidden="true"></span>
+              <button class="power-knob" id="sim-power" type="button" aria-label="电源旋钮" aria-pressed="false" title="电源旋钮"></button>
+            </div>
+            <div class="radio-shell">
+              <div class="radio-metal">
+                <div class="radio-brand"><span>QUANSHENG</span><span class="radio-led" aria-hidden="true"></span></div>
+                <div class="bezel">
+                  <canvas id="lcd" width="128" height="64" role="img" aria-label="UV-K10 Pro 128 × 64 液晶屏"></canvas>
+                </div>
+                <div class="quick-keys" id="quick-keys" role="group" aria-label="波段与频道快捷键"></div>
+                <div class="radio-grille" aria-hidden="true"></div>
+              </div>
+              <div class="keypad" id="keypad" role="group" aria-label="菜单与数字键"></div>
+              <div class="radio-model">UV-K10 PRO</div>
+            </div>
+            <div class="side-keys" id="side-keys" role="group" aria-label="左侧按键"></div>
+          </div>
+        </section>
         <section class="card sim-setup" aria-labelledby="sim-title">
-          <h1 id="sim-title">模拟手台</h1>
-          <label for="replay-image">回放固件</label>
-          <select id="replay-image"><option value="standard">8.01.53 标准版</option><option value="direct">8.01.53 直输版</option></select>
-          <p class="hint">画面来自固件指令回放，可操作应用列表和示例插件。</p>
-          <div class="buttons"><button id="replay-run" type="button">开始回放</button><button id="sim-stop" class="secondary" type="button" disabled>关闭</button></div>
-          <details id="full-sim">
-            <summary>Farad 整机模拟（开发预览）</summary>
-            <p class="hint">当前 8.01.53 整机启动仍在验证。</p>
-            <label for="firmware">8.01.53 应用映像 <span class="hint">main.raw 或 mainDirect.raw</span></label>
+          <h1 id="sim-title">仿真模式</h1>
+          <label for="sim-image">运行固件</label>
+          <select id="sim-image">
+            <option value="farad">Farad · UV-K10 Pro</option>
+            <option value="local">本地应用映像</option>
+          </select>
+          <div id="sim-files" hidden>
+            <label for="firmware">应用映像 <span class="hint">.raw 或原始 .bin</span></label>
             <input id="firmware" type="file" accept=".raw,.bin,application/octet-stream">
             <label for="nor">4 MiB NOR 镜像 <span class="hint">可选</span></label>
             <input id="nor" type="file" accept=".nor,.bin,.raw,application/octet-stream">
-            <p class="hint">文件在本机浏览器中读取。</p>
-            <button id="sim-run" type="button" class="secondary" disabled>运行本地映像</button>
-            <a id="build-link" class="text-link" href="https://github.com/guanzi008/k10pro-nor-companion#离线模拟" target="_blank" rel="noopener noreferrer">准备映像</a>
-          </details>
-          <p id="sim-status" class="status" role="status">可以开始回放</p>
-        </section>
-        <section class="card radio-panel" aria-label="模拟手台面板">
-          <div class="handset">
-            <div class="radio-label">UV-K10 PRO</div>
-            <div class="bezel"><canvas id="lcd" width="128" height="64" role="img" aria-label="模拟手台 128 × 64 屏幕"></canvas></div>
-            <div class="keypad" id="keypad" aria-label="模拟手台按键"></div>
+            <p class="hint">8.01.53 的整机启动仍在验证。所选文件由浏览器在本地读取。</p>
           </div>
-          <p class="hint keypad-hint">长按 8 打开应用列表。MENU 进入系统与插件容量，EXIT 返回。</p>
+          <div class="buttons">
+            <button id="sim-run" type="button">开机</button>
+            <button id="sim-stop" type="button" class="secondary" disabled>关机</button>
+          </div>
+          <p id="sim-status" class="status" role="status">仿真手台已关机</p>
+          <p class="hint sim-brief">点击顶部旋钮开关机。用方向键导航，Enter 对应 MENU，Esc 对应 EXIT。</p>
         </section>
       </div>
     </section>

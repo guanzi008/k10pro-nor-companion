@@ -1,188 +1,223 @@
 // SPDX-License-Identifier: MIT
-const KEYS = [
-  [2, 'MENU', 'Enter'], [6, '▲', 'ArrowUp'], [10, '▼', 'ArrowDown'], [14, 'EXIT', 'Escape'],
-  [3, '1'], [7, '2'], [11, '3'], [20, 'A/B'],
-  [4, '4'], [8, '5'], [12, '6'], [21, 'V/M'],
-  [5, '7'], [9, '8'], [13, '9'], [22, 'BAND'],
-  [15, '*'], [16, '0'], [17, '#'], [0, '侧键'],
+// The rows follow the UV-K10 Pro face. IDs are the Farad keypad bit indices.
+const QUICK_KEYS = [
+  [20, 'A/B', 'F2'], [21, 'V/M', 'F3'], [22, 'Band', 'F4'],
 ];
+const FRONT_KEYS = [
+  [2, 'MENU', 'Enter'], [6, '‹', 'ArrowLeft'], [10, '›', 'ArrowRight'], [14, 'EXIT', 'Escape'],
+  [3, '1', '1', 'Sql', '.,?'], [7, '2', '2', 'Msg', 'abc'], [11, '3', '3', 'Mod', 'def'], [15, '*', '*', 'selc', 'scan'],
+  [4, '4', '4', 'FC', 'ghi'], [8, '5', '5', 'Ser', 'jkl'], [12, '6', '6', 'Vox', 'mno'], [16, '0', '0'],
+  [5, '7', '7', 'H/L', 'pqrs'], [9, '8', '8', 'Spec', 'tuv'], [13, '9', '9', 'Call', 'wxyz'], [17, '#', '#', 'Dial', 'lock'],
+];
+const SIDE_KEYS = [
+  [18, 'PTT', 'F5'], [0, '侧键 1', 'F6'], [1, '侧键 2', 'F7'], [19, '侧键 3', 'F8'],
+];
+const LCD_DARK = Uint8Array.of(48, 59, 52, 255);
+const LCD_LIT = Uint8Array.of(25, 30, 24, 255);
+const LCD_BACKLIGHT = Uint8Array.of(234, 204, 126, 255);
+const BUTTON_TEXT = new Map([[6, '左方向键'], [10, '右方向键'], [22, 'Band 波段键'], [16, '0']]);
+const FIRMWARE_LIMIT = 122880;
+const NOR_SIZE = 4 * 1024 * 1024;
 
 export function attachSimulator(el, showStatus) {
-  const run = el('sim-run'), stop = el('sim-stop'), file = el('firmware'), nor = el('nor');
-  const replayRun = el('replay-run'), replayImage = el('replay-image');
-  const status = el('sim-status'), canvas = el('lcd'), keypad = el('keypad');
+  const run = el('sim-run'), stop = el('sim-stop'), power = el('sim-power');
+  const choice = el('sim-image'), file = el('firmware'), nor = el('nor');
+  const status = el('sim-status'), handset = el('handset'), canvas = el('lcd');
   const ctx = canvas.getContext('2d', { alpha: false });
   const pixels = ctx.createImageData(128, 64);
+  const keys = new Map();
+  const keyboard = new Map();
   const held = new Map();
-  let worker, trial = 0, running = false, loadingReplay = false, replay, scene, holdTimer;
-  const litColor = Uint8Array.of(29, 56, 45, 255), darkColor = Uint8Array.of(186, 210, 172, 255);
+  let worker = null;
+  let running = false;
 
-  function draw(bytes) {
+  function draw(bytes, displayOn = false) {
+    const background = displayOn ? LCD_BACKLIGHT : LCD_DARK;
+    handset.dataset.display = displayOn ? 'on' : 'off';
     for (let y = 0; y < 64; y++) {
       for (let x = 0; x < 128; x++) {
-        const lit = bytes && (bytes[(y >> 3) * 128 + x] & (1 << (y & 7)));
-        pixels.data.set(lit ? litColor : darkColor, (y * 128 + x) * 4);
+        const lit = displayOn && bytes && (bytes[(y >> 3) * 128 + x] & (1 << (y & 7)));
+        pixels.data.set(lit ? LCD_LIT : background, (y * 128 + x) * 4);
       }
     }
     ctx.putImageData(pixels, 0, 0);
   }
-  draw();
 
-  function send(button, key, input, down) {
+  function send(key, input, down) {
     if (!running) return;
     const pressed = held.get(key) ?? new Set();
     const wasDown = pressed.size > 0;
-    if (down) pressed.add(input); else pressed.delete(input);
-    held.set(key, pressed);
-    if (wasDown === (pressed.size > 0)) return;
-    button.classList.toggle('is-held', down);
-    if (replay) replayKey(key, down);
-    else worker?.postMessage({ type: 'key', key, down });
+    if (down) pressed.add(input);
+    else pressed.delete(input);
+    if (pressed.size) held.set(key, pressed);
+    else held.delete(key);
+    const isDown = pressed.size > 0;
+    if (wasDown === isDown) return;
+    keys.get(key).classList.toggle('is-held', isDown);
+    worker?.postMessage({ type: 'key', key, down: isDown });
   }
 
   function release() {
     for (const [key, inputs] of held) {
-      if (inputs.size) worker?.postMessage({ type: 'key', key, down: false });
+      for (const source of inputs) send(key, source, false);
     }
-    held.clear();
-    for (const button of keypad.children) button.classList.remove('is-held');
-    clearTimeout(holdTimer);
   }
 
   function controls() {
-    const active = Boolean(worker || loadingReplay || replay);
-    run.disabled = active || !file.files.length;
-    replayRun.disabled = replayImage.disabled = active;
+    const active = worker !== null;
+    const local = choice.value === 'local';
+    el('sim-files').hidden = !local;
+    run.disabled = active || (local && !file.files.length);
     stop.disabled = !active;
-    file.disabled = nor.disabled = active;
-    for (const button of keypad.children) {
-      button.disabled = !running || Boolean(replay && ![2, 9, 14].includes(Number(button.dataset.key)));
+    power.disabled = !active && run.disabled;
+    power.setAttribute('aria-pressed', String(active));
+    choice.disabled = file.disabled = nor.disabled = active;
+    for (const button of keys.values()) button.disabled = !running;
+  }
+
+  function addKeys(container, definitions) {
+    for (const [key, label, shortcut, secondary, letters] of definitions) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'radio-key';
+      button.dataset.key = String(key);
+      button.setAttribute('aria-label', BUTTON_TEXT.get(key) ?? label);
+      button.title = button.getAttribute('aria-label');
+      const legend = document.createElement('span');
+      legend.className = 'key-legend';
+      legend.textContent = label;
+      if (/^[0-9*#]$/.test(label)) legend.classList.add('is-digit');
+      if (key === 6 || key === 10) legend.classList.add('is-arrow');
+      if (key === 20) legend.classList.add('channel-mark');
+      if (key === 16) legend.classList.add('has-lock');
+      button.append(legend);
+      if (secondary) {
+        const caption = document.createElement('span');
+        caption.className = 'key-caption';
+        caption.setAttribute('aria-hidden', 'true');
+        for (const text of [secondary, letters].filter(Boolean)) {
+          const line = document.createElement('span');
+          line.textContent = text;
+          caption.append(line);
+        }
+        button.append(caption);
+      }
+      button.addEventListener('pointerdown', event => {
+        if (event.button !== 0) return;
+        button.setPointerCapture(event.pointerId);
+        send(key, event.pointerId, true);
+      });
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        button.addEventListener(type, event => send(key, event.pointerId, false));
+      }
+      for (const type of ['keydown', 'keyup']) {
+        button.addEventListener(type, event => {
+          if (event.key !== ' ' && event.key !== 'Enter') return;
+          event.preventDefault();
+          send(key, `focus:${event.code}`, type === 'keydown');
+        });
+      }
+      button.addEventListener('blur', () => {
+        for (const input of held.get(key) ?? []) {
+          if (typeof input === 'string' && input.startsWith('focus:')) send(key, input, false);
+        }
+      });
+      keys.set(key, button);
+      keyboard.set(shortcut, key);
+      container.append(button);
     }
   }
 
-  for (const [key, label, keyboard = label] of KEYS) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = label;
-    button.dataset.key = String(key);
-    button.addEventListener('pointerdown', event => {
-      if (event.button !== 0) return;
-      button.setPointerCapture(event.pointerId);
-      send(button, key, event.pointerId, true);
+  addKeys(el('quick-keys'), QUICK_KEYS);
+  addKeys(el('keypad'), FRONT_KEYS);
+  addKeys(el('side-keys'), SIDE_KEYS);
+  keyboard.set('ArrowUp', 6);
+  keyboard.set('ArrowDown', 10);
+  for (const type of ['keydown', 'keyup']) {
+    addEventListener(type, event => {
+      if (!running || el('sim').hidden || event.defaultPrevented) return;
+      const input = `keyboard:${event.code}`;
+      if (type === 'keyup') {
+        for (const [key, inputs] of held) {
+          if (inputs.has(input)) send(key, input, false);
+        }
+        return;
+      }
+      const key = keyboard.get(event.key);
+      if (key === undefined || event.metaKey || event.ctrlKey || event.altKey ||
+          event.target.closest?.('input, select, textarea, a, [role="tab"]') ||
+          (event.key === 'Enter' && event.target.closest?.('button'))) return;
+      event.preventDefault();
+      send(key, input, true);
     });
-    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-      button.addEventListener(name, event => send(button, key, event.pointerId, false));
-    }
-    for (const name of ['keydown', 'keyup']) {
-      button.addEventListener(name, event => {
-        if (![' ', 'Enter'].includes(event.key)) return;
-        event.preventDefault();
-        send(button, key, `focus:${event.code}`, name === 'keydown');
-      });
-      addEventListener(name, event => {
-        if (el('sim').hidden || event.defaultPrevented || event.key !== keyboard ||
-            event.target.closest?.('input, select, textarea, button, a')) return;
-        event.preventDefault();
-        send(button, key, event.code, name === 'keydown');
-      });
-    }
-    keypad.append(button);
   }
 
-  const halt = () => {
-    trial++;
+  function halt(message, error = false) {
     release();
     worker?.terminate();
     worker = null;
-    replay = null;
-    loadingReplay = false;
     running = false;
+    draw();
     controls();
-  };
-  stop.addEventListener('click', () => { halt(); draw(); showStatus(status, '模拟已关闭'); });
-  addEventListener('blur', release);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
-  el('tab-radio').addEventListener('click', release);
-  file.addEventListener('change', () => {
-    controls();
-    showStatus(status, file.files.length ? '可以启动模拟' : '选择本地固件映像');
-  });
-
-  function showScene(name, label) {
-    scene = name;
-    draw(replay[name]);
-    showStatus(status, label);
+    showStatus(status, message, error);
   }
 
-  function replayKey(key, down) {
-    if (key === 9) {
-      clearTimeout(holdTimer);
-      if (down && ['home', 'returned'].includes(scene)) {
-        holdTimer = setTimeout(() => showScene('apps', '回放 · 应用列表'), 1200);
-      }
-    } else if (down && key === 2 && scene === 'apps') {
-      showScene('info', '回放 · 系统与插件容量');
-    } else if (down && key === 14 && ['apps', 'info'].includes(scene)) {
-      showScene('returned', '回放 · 已回到主屏');
-    }
-  }
-
-  replayRun.addEventListener('click', async () => {
-    if (running || worker || loadingReplay) return;
-    const thisTrial = ++trial;
-    loadingReplay = true;
-    controls();
-    showStatus(status, '正在加载回放…');
-    try {
-      const response = await fetch(new URL('./replay.json', import.meta.url));
-      if (!response.ok) throw new Error('无法加载固件回放');
-      const variants = await response.json();
-      if (thisTrial !== trial) return;
-      replay = Object.fromEntries(Object.entries(variants[replayImage.value]).map(([name, encoded]) =>
-        [name, Uint8Array.from(atob(encoded), character => character.charCodeAt(0))]));
-      loadingReplay = false;
-      running = true;
-      controls();
-      showScene('home', '回放 · 主屏');
-    } catch (error) {
-      if (thisTrial === trial) { halt(); showStatus(status, error.message, true); }
-    }
-  });
-
-  run.addEventListener('click', async () => {
+  async function boot() {
+    if (worker || run.disabled) return;
+    const local = choice.value === 'local';
     const image = file.files[0], backing = nor.files[0];
-    if (!image || worker || replay || loadingReplay) return;
-    if (image.size < 8 || image.size > 122880 || (backing && backing.size !== 4194304)) {
+    if (local && (!image || image.size < 8 || image.size > FIRMWARE_LIMIT || (backing && backing.size !== NOR_SIZE))) {
       showStatus(status, '应用映像或 4 MiB NOR 文件大小不符。', true);
       return;
     }
-    const thisTrial = ++trial;
+    let instance;
     try {
-      worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
+      instance = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
+      worker = instance;
       controls();
-      draw();
-      showStatus(status, '正在加载模拟器…');
-      worker.onerror = () => { halt(); showStatus(status, '模拟器加载失败', true); };
-      worker.onmessage = ({ data }) => {
-        if (trial !== thisTrial) return;
-        if (data.type === 'running') {
-          running = true;
-          controls();
-          showStatus(status, '固件正在启动…');
-        } else if (data.type === 'frame') {
-          draw(data.frame);
-          if (data.status & 4) { halt(); showStatus(status, '固件在模拟器内触发异常。', true); }
-          else if (data.sequence && (data.status & 1)) showStatus(status, '模拟运行中');
-        } else if (data.type === 'error') {
-          halt();
-          showStatus(status, data.message, true);
+      showStatus(status, '正在开机…');
+      instance.onerror = () => {
+        if (worker === instance) halt('仿真器加载失败', true);
+      };
+      instance.onmessage = ({ data }) => {
+        if (worker !== instance) return;
+        if (data.type === 'error') halt(data.message, true);
+        else if (data.type === 'frame') {
+          const displayOn = Boolean(data.status & 1);
+          draw(data.frame, displayOn);
+          if (!running && data.sequence && displayOn) {
+            running = true;
+            controls();
+            showStatus(status, local ? '本地映像运行中' : 'Farad · 仿真运行中');
+          }
         }
       };
-      const [firmware, flash] = await Promise.all([image.arrayBuffer(), backing?.arrayBuffer()]);
-      if (trial === thisTrial) worker.postMessage({ type: 'start', firmware, nor: flash }, flash ? [firmware, flash] : [firmware]);
+      if (!local) instance.postMessage({ type: 'start', builtIn: true });
+      else {
+        const [firmware, storage] = await Promise.all([image.arrayBuffer(), backing?.arrayBuffer()]);
+        if (worker === instance) {
+          instance.postMessage({ type: 'start', firmware, nor: storage }, storage ? [firmware, storage] : [firmware]);
+        }
+      }
     } catch (error) {
-      if (trial === thisTrial) { halt(); showStatus(status, error.message, true); }
+      if (worker === instance || !instance) halt(error.message, true);
     }
+  }
+
+  run.addEventListener('click', boot);
+  stop.addEventListener('click', () => halt('仿真手台已关机'));
+  power.addEventListener('click', () => worker ? halt('仿真手台已关机') : boot());
+  choice.addEventListener('change', () => {
+    controls();
+    showStatus(status, choice.value === 'local' ? '选择本地应用映像' : '仿真手台已关机');
   });
+  file.addEventListener('change', () => {
+    controls();
+    showStatus(status, file.files.length ? '可以开机' : '选择本地应用映像');
+  });
+  addEventListener('blur', release);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
+  draw();
   controls();
+  return { release };
 }

@@ -14,15 +14,15 @@
 | --- | --- |
 | USB 读取信道 | 标准版和直输版已用实际 ARM 固件及模拟 NOR 回放 |
 | BLE 读取信道、原厂 APRS、KISS、GPS/NMEA | 传输与分帧已回放，等待物理手台验收 |
-| 网页按键和 LCD | 离线回放可用，真机镜像需要固件提供接口 |
+| 网页按键和 LCD | 仿真运行 Farad，真机镜像需要固件提供接口 |
 | Android | APK 已构建，可安装在 Android 8.0 以上设备 |
 | iOS | iOS 16+，使用 Core Bluetooth。模拟器构建已通过，真机安装需 Xcode 签名 |
 
-## 离线模拟
+## 仿真模式
 
-打开 **离线模拟**，选标准版或直输版并点 **开始回放**。长按 **8** 打开应用列表，点 **MENU** 进入系统与插件容量，点 **EXIT** 回到主屏。这两版的画面由实际固件的指令回放生成，回放只覆盖这条按键流程。
+打开 **仿真模式**，用右上角旋钮或 **开机** 按钮启动内置 Farad 固件。网页用 WebAssembly 执行固件，按键和 LCD 布局参考 UV-K10 Pro 正面。顶部为天线、接口盖与电源，LCD 下方是 A/B、V/M、Band 和原机四列键盘，左侧有 PTT 及三个功能键。 [UV-K10 Pro 产品图](https://tiengu.com/product/quansheng-uv-k10-pro-single-radio/)
 
-**Farad 整机模拟**可在浏览器加载本地 `main.raw` 或 `mainDirect.raw`。可提供 4 MiB 的配套 NOR 镜像，以带入系统资源和插件。Farad fork 已补 4 MiB NOR、ADC 初始化和 SPI/DMA，并能编译为 WASM。8.01.53 的完整冷启动在当前板模型下仍未得到可操作的主屏。网页不会上传所选映像。
+选择 **本地应用映像** 可试运行已构建的 `main.raw` 或 `mainDirect.raw`，可提供配套的 4 MiB NOR 镜像。8.01.53 完整冷启动仍在验证。网页在本地读取所选文件。
 
 ```sh
 rustup target add --toolchain stable wasm32-unknown-unknown
@@ -31,7 +31,7 @@ bash scripts/build-web.sh ../farad
 python3 -m http.server 8080 --directory web
 ```
 
-回放文件由 [capture-replay.py](scripts/capture-replay.py) 生成，使用同级 `firmware`、`plugins` 和本地 8.01.49 仿真夹具。模拟所需的应用映像以固件仓库的本地构建输出为准。
+构建需要稳定版 Rust 的 `wasm32-unknown-unknown` 目标和 Farad 仓库指定的 Nightly 工具链及 LLVM 工具。网页部署保存与该版本 Farad fork 对应的模拟用应用映像。
 
 ## 构建 App
 
@@ -53,7 +53,7 @@ open ios/K10ProCompanion.xcodeproj
 ## 开发
 
 - `web/protocol/` 有 USB、BLE 和手机桥接接口，协议见 [protocol.md](protocol.md)。
-- `web/sim/` 有网页按键面板、回放数据和 Farad worker。
+- `web/sim/` 有网页按键面板和 Farad worker。部署后执行 `node tests/web-sim.test.mjs web`，检查固件启动与按键响应。
 - `node --test tests/protocol.test.mjs` 核对信道格式、两种连接资料、APRS 和 NMEA 分段及坏帧。
 - `node tests/arm-serial.mjs <仿真 Python> <8.01.49 归档目录>` 从两份本地 8.01.53 应用映像回放 USB 握手和读取信道。
 - `android/LICENSE` 和 `android/NOTICE` 保留 [f0c Android 源码](https://github.com/f0c/uv-k10-pro-firmware-custom/tree/44b53225f185380c2588606f801d3cbfa36adc77/android) 的许可和归属。Farad WASM 对应源码固定在 [fork 提交](https://github.com/guanzi008/farad/tree/e9c6f9e0b274efe32be2eb2dda9ad8707a10346a)。

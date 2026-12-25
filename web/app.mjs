@@ -163,7 +163,9 @@ el('channel-form').addEventListener('submit', async event => {
 });
 
 const tabs = [el('tab-radio'), el('tab-sim')];
+const simulator = mobile ? null : attachSimulator(el, showStatus);
 function selectTab(index) {
+  if (index === 0) simulator?.release();
   tabs.forEach((tab, position) => {
     const selected = position === index;
     tab.setAttribute('aria-selected', String(selected));
@@ -174,7 +176,7 @@ function selectTab(index) {
 tabs.forEach((tab, index) => {
   tab.addEventListener('click', () => selectTab(index));
   tab.addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    if (mobile || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const target = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - index;
     selectTab(target);
@@ -185,9 +187,8 @@ tabs.forEach((tab, index) => {
 if (mobile) {
   el('platform').textContent = '在手台开启蓝牙，选择附近的 K10 Pro。';
   el('app-download').hidden = true;
-  el('full-sim').hidden = true;
+  el('tab-sim').hidden = true;
 } else if (!navigator.bluetooth) {
-  el('platform').textContent = navigator.serial ? '本浏览器可以用 USB 数据线连接。蓝牙上报可用手机 App。' : '此浏览器不支持直接连接。可以使用离线模拟或手机 App。';
+  el('platform').textContent = navigator.serial ? '本浏览器可以用 USB 数据线连接。蓝牙上报可用手机 App。' : '此浏览器不支持直接连接。可以使用仿真模式或手机 App。';
 }
 updateConnection();
-attachSimulator(el, showStatus);
