@@ -87,7 +87,10 @@ contributor.
 K10 Pro 工作台
 ---------------
 
-The Android GATT adapter and Kotlin SSTV decoder include source from
-f0c's K10 BLE Plus at revision 44b53225f185380c2588606f801d3cbfa36adc77.
-The original project and its Apache 2.0 license are available at
+This Android app includes the native UI, resources, map, satellite tracking,
+BLE transport and audio and SSTV components of f0c's K10 BLE Plus v1.3.6
+(revision 44b53225f185380c2588606f801d3cbfa36adc77). K10 Pro Workbench
+modifies these components to work with its Chinese 8.01.53 firmware.
+
 https://github.com/f0c/uv-k10-pro-firmware-custom/tree/44b53225f185380c2588606f801d3cbfa36adc77/android
+https://github.com/f0c/uv-k10-pro-firmware-custom/blob/44b53225f185380c2588606f801d3cbfa36adc77/LICENSE

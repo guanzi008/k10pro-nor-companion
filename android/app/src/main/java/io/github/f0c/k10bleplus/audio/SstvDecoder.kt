@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// From f0c K10 BLE Plus, revision 44b53225f185380c2588606f801d3cbfa36adc77.
 package io.github.f0c.k10bleplus.audio
 
 import kotlin.math.PI

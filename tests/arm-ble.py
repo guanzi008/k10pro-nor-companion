@@ -6,7 +6,7 @@ import struct
 import sys
 
 from unicorn import UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "firmware"))
 from test_companion import (DMA_BUFFER, DMA_COUNT, PA6, RF_AUDIO, SI_PRESENT, SI_RX,
@@ -48,6 +48,15 @@ def si_receive(cpu, *_):
 for pc, hook in ((SI_TX, si_send), (SI_RX, si_receive), (0x0801D890, board.delay)):
     board.uc.hook_add(UC_HOOK_CODE, hook, begin=pc, end=pc)
 
+def rtc_ready(cpu, *_):
+    cpu.reg_write(UC_ARM_REG_R0, 0)
+    cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+
+# Complete RTC peripheral handshakes while the original HELLO handler runs.
+for pc in (0x0801BA50, 0x0801BA98):
+    board.uc.hook_add(UC_HOOK_CODE, rtc_ready, begin=pc, end=pc)
+
 
 def audio_blocks():
     board.put(RF_AUDIO, 1)
@@ -73,12 +82,5 @@ for line in sys.stdin:
         board.wait(155)
         replies = board.replies()
     else:
-        wire = bytes.fromhex(item)
-        if wire[4:6] == b"\xbc\x02":
-            # Establish the same token and identity as HELLO. Its RTC update is
-            # outside the peripheral fixture. Other requests use the stock parser.
-            board.put_u32(0x200000c0, struct.unpack_from("<I", wire, 8)[0])
-            replies = [(0x02bd, b"8.01.53".ljust(52, b"\0"))]
-        else:
-            replies = board.inject(wire)
+        replies = board.inject(bytes.fromhex(item))
     print(b"".join(framed(command, payload) for command, payload in replies).hex() or "-", flush=True)

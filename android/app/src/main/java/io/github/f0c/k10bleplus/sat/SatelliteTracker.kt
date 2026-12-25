@@ -1,0 +1,240 @@
+package io.github.f0c.k10bleplus.sat
+
+import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+/**
+ * Automatic satellite pass watcher, Doppler scheduler, AMSAT status filter, and pass quality rater.
+ * Ported directly from iOS SatelliteTracker.swift.
+ */
+class SatelliteTracker(
+    context: Context,
+    private val isConnected: () -> Boolean,
+    private val isBusy: () -> Boolean,
+    private val getObserver: () -> Pair<Double, Double>,
+    private val getAudioPrefs: () -> Triple<Boolean, Boolean, Boolean>, // wanted, record, sstv
+    private val applyAudioPrefs: (wanted: Boolean, record: Boolean, sstv: Boolean) -> Unit,
+    private val setAudioSatellite: (name: String?, freq10Hz: Long) -> Unit,
+    private val onLiveTune: (rxMHz: Double, quiet: Boolean, squelch: Int?) -> Unit,
+    private val onReloadConfig: suspend () -> Unit,
+    private val onRecomputePasses: () -> Unit
+) {
+    enum class CapturePhase { ARMED, ACTIVE }
+
+    data class Capture(
+        val sat: AmateurSatellite,
+        val aosMs: Long,
+        val losMs: Long,
+        val maxElDeg: Double,
+        val phase: CapturePhase = CapturePhase.ARMED
+    ) {
+        val startMs: Long get() = aosMs - 30_000L
+        val endMs: Long get() = losMs + 30_000L
+    }
+
+    private val prefs = context.getSharedPreferences("k10_sat_tracker", Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _amsat = MutableStateFlow<List<AmsatStatus.Row>>(emptyList())
+    val amsat: StateFlow<List<AmsatStatus.Row>> = _amsat.asStateFlow()
+
+    private val _quality = MutableStateFlow<Map<String, PassQuality>>(emptyMap())
+    val quality: StateFlow<Map<String, PassQuality>> = _quality.asStateFlow()
+
+    private val _tracking = MutableStateFlow(false)
+    val tracking: StateFlow<Boolean> = _tracking.asStateFlow()
+
+    private val _capture = MutableStateFlow<Capture?>(null)
+    val capture: StateFlow<Capture?> = _capture.asStateFlow()
+
+    private val _notice = MutableStateFlow<String?>(null)
+    val notice: StateFlow<String?> = _notice.asStateFlow()
+
+    private val _onlyRunning = MutableStateFlow(prefs.getBoolean("only_running", true))
+    val onlyRunning: StateFlow<Boolean> = _onlyRunning.asStateFlow()
+
+    private var target: AmateurSatellite? = null
+    private var lastTuneRxHz: Long = 0L
+    private var lastTuneAtMs: Long = 0L
+    private var passesAtMs: Long = System.currentTimeMillis()
+    private var beforePrefs = Triple(false, true, true)
+    private var needsRestore = false
+    private var tickerJob: Job? = null
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    init {
+        tickerJob = scope.launch {
+            while (isActive) {
+                tick()
+                delay(1000L)
+            }
+        }
+    }
+
+    fun setOnlyRunning(enabled: Boolean) {
+        _onlyRunning.value = enabled
+        prefs.edit().putBoolean("only_running", enabled).apply()
+        onRecomputePasses()
+    }
+
+    suspend fun refreshAmsatStatus() {
+        val rows = AmsatStatus.fetchLive()
+        if (rows.isNotEmpty()) {
+            _amsat.value = rows
+        }
+    }
+
+    fun amsatRows(noradId: Int): List<AmsatStatus.Row> =
+        _amsat.value.filter { it.norad == noradId }
+            .sortedWith(compareByDescending<AmsatStatus.Row> { it.state.rank }.thenByDescending { it.atMs ?: 0L })
+
+    fun isListed(noradId: Int): Boolean {
+        if (!_onlyRunning.value) return true
+        val rows = amsatRows(noradId)
+        return rows.isEmpty() || rows.any { it.state.running }
+    }
+
+    fun ratePasses(passes: List<SatellitePass>) {
+        passesAtMs = System.currentTimeMillis()
+        val (lat, lon) = getObserver()
+        scope.launch(Dispatchers.Default) {
+            val map = HashMap<String, PassQuality>(passes.size)
+            for (p in passes) {
+                map[p.id] = PassQuality.rate(p, lat, lon)
+            }
+            _quality.value = map
+        }
+    }
+
+    fun setTarget(sat: AmateurSatellite) {
+        if (_capture.value?.phase == CapturePhase.ACTIVE || target == sat) return
+        target = sat
+        lastTuneRxHz = 0L
+        lastTuneAtMs = 0L
+        _notice.value = null
+    }
+
+    fun setTracking(on: Boolean) {
+        if (_capture.value?.phase == CapturePhase.ACTIVE) return
+        _tracking.value = on
+        lastTuneRxHz = 0L
+        lastTuneAtMs = 0L
+        if (on) tick() else restore()
+    }
+
+    fun tune(quiet: Boolean = false) {
+        if (!isConnected() || isBusy()) return
+        val sat = target ?: return
+        val (lat, lon) = getObserver()
+        val la = SatelliteEngine.lookAngle(sat, System.currentTimeMillis(), lat, lon) ?: return
+        val rx = la.dopplerDownlinkMHz(sat.downlinkMHz)
+        lastTuneRxHz = (rx * 1_000_000.0).roundToLong()
+        lastTuneAtMs = System.currentTimeMillis()
+        val openSquelch = _capture.value?.phase == CapturePhase.ACTIVE
+        needsRestore = true
+        _notice.value = "${timeFmt.format(Date())}  RX ${String.format(Locale.US, "%.5f", rx)} MHz"
+        onLiveTune(rx, quiet, if (openSquelch) 0 else null)
+    }
+
+    /**
+     * Arm audio recording for the next pass, enabling SSTV for a satellite that uses it.
+     */
+    fun arm(pass: SatellitePass, sat: AmateurSatellite = pass.satellite) {
+        if (pass.losMs <= System.currentTimeMillis()) return
+        if (_capture.value == null) {
+            beforePrefs = getAudioPrefs()
+        }
+        _capture.value = Capture(sat, pass.aosMs, pass.losMs, pass.maxElevationDeg, CapturePhase.ARMED)
+        applyAudioPrefs(true, true, if (sat.isSstv) true else beforePrefs.third)
+        tick()
+    }
+
+    fun disarm() {
+        val c = _capture.value ?: return
+        _capture.value = null
+        setAudioSatellite(null, 0L)
+        applyAudioPrefs(beforePrefs.first, beforePrefs.second, beforePrefs.third)
+        if (c.phase == CapturePhase.ACTIVE) {
+            _tracking.value = false
+            restore()
+        }
+    }
+
+    fun restore() {
+        _notice.value = null
+        if (!needsRestore || !isConnected()) return
+        needsRestore = false
+        scope.launch {
+            try {
+                onReloadConfig()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                needsRestore = true
+            }
+        }
+    }
+
+    fun tick() {
+        val now = System.currentTimeMillis()
+        val c = _capture.value
+        if (c != null) {
+            if (now >= c.endMs) {
+                disarm()
+            } else if (c.phase == CapturePhase.ARMED && now >= c.startMs && isConnected()) {
+                _capture.value = c.copy(phase = CapturePhase.ACTIVE)
+                target = c.sat
+                setAudioSatellite(c.sat.shortName, (c.sat.downlinkMHz * 100_000.0).roundToLong())
+                _tracking.value = true
+                lastTuneRxHz = 0L
+                lastTuneAtMs = 0L
+            }
+        }
+        if (now - passesAtMs > 1_800_000L) {
+            passesAtMs = now
+            onRecomputePasses()
+        }
+
+        // after a break the radio may have been restarted, or have closed the squelch: tune at once
+        if (!isConnected()) {
+            lastTuneRxHz = 0L
+            lastTuneAtMs = 0L
+            needsRestore = false
+        }
+        if (!_tracking.value || !isConnected() || isBusy() || now - lastTuneAtMs < 2000L) return
+        val sat = target ?: return
+        val (lat, lon) = getObserver()
+        val la = SatelliteEngine.lookAngle(sat, now, lat, lon) ?: return
+        if (la.elevationDeg <= if (_capture.value?.phase == CapturePhase.ACTIVE) -3.0 else 0.0) {
+            lastTuneRxHz = 0L
+            restore()
+            return
+        }
+
+        val rxHz = (la.dopplerDownlinkMHz(sat.downlinkMHz) * 1_000_000.0).roundToLong()
+        val stepHz = if (sat.isReceiveOnly) 500L else 250L
+        if (lastTuneRxHz == 0L || abs(rxHz - lastTuneRxHz) >= stepHz) {
+            tune(quiet = lastTuneRxHz != 0L)
+        }
+    }
+
+    fun close() {
+        tickerJob?.cancel()
+        tickerJob = null
+    }
+}
