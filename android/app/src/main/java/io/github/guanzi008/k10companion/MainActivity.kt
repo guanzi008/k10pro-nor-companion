@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        radio = K10BleManager(applicationContext).also { it.setAutoReconnect(false) }
+        radio = K10BleManager(applicationContext)
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
@@ -105,15 +105,14 @@ class MainActivity : ComponentActivity() {
                         connectId = 0
                     }
                     is BleConnectionState.Error -> fail("蓝牙连接失败 · ${link.message}")
-                    BleConnectionState.Idle -> if (session != null && connectId == 0) fail("蓝牙连接已断开")
+                    BleConnectionState.Idle, BleConnectionState.Scanning -> updatePicker()
                     else -> Unit
                 }
             }
         }
         radio.onUartBytes = { value ->
-            runOnUiThread { emit(JSONObject().put("data", Base64.encodeToString(value, Base64.NO_WRAP))) }
+            emit(JSONObject().put("data", Base64.encodeToString(value, Base64.NO_WRAP)))
         }
-        radio.onDisconnected = { runOnUiThread { if (session != null) fail("蓝牙连接已断开") } }
         web.loadUrl(HOME_PAGE)
     }
 
