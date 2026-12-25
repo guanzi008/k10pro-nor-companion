@@ -66,7 +66,8 @@ export class RadioSession {
     this.onAudio = onAudio;
     this.onDisconnect = onDisconnect;
     this.profile = transport.protocolProfile;
-    this.parser = new FrameStreamParser({ ...this.profile, direction: 'response' });
+    this.parser = new FrameStreamParser({ ...this.profile, direction: 'response',
+      onError: error => { this.lastFrameError = error; } });
     this.stream = new ReportStream(mode, onReport);
     this.sessionId = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
     this.pending = null;
@@ -132,9 +133,14 @@ export class RadioSession {
   async exchange(body, command, match = () => true, { optional = false } = {}) {
     if (this.closed) throw new Error('手台已断开');
     const frame = encodeFrame(body, this.profile);
+    this.lastFrameError = null;
     let timer;
     const limit = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new ProtocolError('等待手台回复超时', 'TIMEOUT')), TIMEOUT);
+      const label = command === COMMAND.HELLO_REPLY ? '固件握手'
+        : command === APP_REPLY ? 'NOR 固件识别'
+        : command === LIVE.STATUS + 1 ? '工作台状态' : '命令回执';
+      timer = setTimeout(() => reject(new ProtocolError(label+'超时'+
+        (this.lastFrameError ? '，收到的数据帧校验失败' : '，手台未回复'), 'TIMEOUT')), TIMEOUT);
     });
     try {
       const reply = new Promise((resolve, reject) => {
