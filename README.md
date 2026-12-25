@@ -6,6 +6,8 @@
 
 Android 版沿用 K10 BLE Plus v1.3.6 的原生界面。底栏从左到右是地图、卫星、电台、频道和设置。使用电台页的 **连接** 扫描手台。如果已经安装配套工作台固件和 NOR 资源，直接更新 APK 即可。 [f0c 上游版本](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)
 
+安装配套固件时，在插件中心选择「8.01.53 工作台标准版」或「8.01.53 工作台数字直输版」。刷好后正常开机，点「连接手台」补装 NOR 资源。 [配套固件安装页](https://k10.mm.md/?edition=workbench#firmware)
+
 ## 连接真机
 
 1. USB 用桌面 Chrome 或 Edge。在手台开机后点 **USB 连接**，授权对应串口。
