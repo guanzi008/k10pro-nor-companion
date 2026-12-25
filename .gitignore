@@ -6,6 +6,7 @@
 /web/sim/LICENSE-GPL-3.0.txt
 /web/sim/generated/
 /android/.gradle/
+/android/.kotlin/
 /android/.idea/
 /android/local.properties
 /android/build/

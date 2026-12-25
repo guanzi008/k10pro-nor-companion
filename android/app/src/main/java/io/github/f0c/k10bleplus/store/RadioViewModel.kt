@@ -391,6 +391,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun onRadioConnected() {
         _settingsSource.value = SettingsSource.DEFAULTS
+        _statusBanner.value = null
         refreshPhoneLocation()
         try {
             ble.handshake()

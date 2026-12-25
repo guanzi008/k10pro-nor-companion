@@ -34,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicBoolean
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -158,6 +160,8 @@ class K10BleManager(private val context: Context) {
     @Volatile private var userInitiatedDisconnect = false
     private var reconnectJob: Job? = null
     private var scanStopJob: Job? = null
+    private var mtuDiscoveryJob: Job? = null
+    private val discovering = AtomicBoolean()
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
@@ -352,12 +356,16 @@ class K10BleManager(private val context: Context) {
     }
 
     private fun cleanupGatt() {
+        val oldGatt = gatt
+        gatt = null
+        mtuDiscoveryJob?.cancel()
+        mtuDiscoveryJob = null
+        discovering.set(false)
         try {
-            gatt?.disconnect()
-            gatt?.close()
+            oldGatt?.disconnect()
+            oldGatt?.close()
         } catch (_: Exception) {
         }
-        gatt = null
         writeChar = null
         notifyChar = null
         workbenchReady = false
@@ -385,7 +393,15 @@ class K10BleManager(private val context: Context) {
                 saveLastDevice(g.device.address, name)
                 log("BLE link connected, requesting MTU...")
                 if (!g.requestMtu(247)) {
-                    g.discoverServices()
+                    discoverServices(g)
+                } else {
+                    // Continue service discovery if no MTU callback is delivered.
+                    mtuDiscoveryJob = scope.launch {
+                        delay(1800L)
+                        if (g === gatt && _state.value is BleConnectionState.Connecting && notifyChar == null) {
+                            discoverServices(g)
+                        }
+                    }
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 val wasUser = userInitiatedDisconnect
@@ -409,7 +425,9 @@ class K10BleManager(private val context: Context) {
             if (g !== gatt) return
             if (status == BluetoothGatt.GATT_SUCCESS) _mtuSize.value = max(20, mtu - 3)
             log("MTU negotiated: $mtu (payload ${_mtuSize.value} B)")
-            g.discoverServices()
+            discoverServices(g)
+            mtuDiscoveryJob?.cancel()
+            mtuDiscoveryJob = null
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
@@ -446,18 +464,22 @@ class K10BleManager(private val context: Context) {
                 return
             }
 
+            val notification = nch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
+            val indication = nch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
             if (writeChar!!.properties and BluetoothGattCharacteristic.PROPERTY_WRITE == 0 ||
-                nch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0 || !g.setCharacteristicNotification(nch, true)) {
+                (!notification && !indication) || !g.setCharacteristicNotification(nch, true)) {
                 g.disconnect()
                 return
             }
             val cccd = nch.getDescriptor(K10Protocol.CCCD_UUID)
             if (cccd != null) {
+                val enable = if (notification) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
                 val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothGatt.GATT_SUCCESS
+                    g.writeDescriptor(cccd, enable) == BluetoothGatt.GATT_SUCCESS
                 } else {
                     @Suppress("DEPRECATION")
-                    cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    cccd.value = enable
                     @Suppress("DEPRECATION")
                     g.writeDescriptor(cccd)
                 }
@@ -503,6 +525,13 @@ class K10BleManager(private val context: Context) {
         onConnectedReady?.invoke()
     }
 
+    private fun discoverServices(g: BluetoothGatt) {
+        if (g === gatt && discovering.compareAndSet(false, true) && !g.discoverServices()) {
+            log("无法开始服务发现")
+            g.disconnect()
+        }
+    }
+
     private fun handleIncomingBytes(data: ByteArray) {
         if (data.isEmpty()) return
         when (lastStockStatus?.reportMode) {
@@ -511,7 +540,7 @@ class K10BleManager(private val context: Context) {
         }
         _rxBytes.value += data.size
         val nowMs = SystemClock.uptimeMillis()
-        val frames = parser.append(data, allowPlaceholder = false)
+        val frames = parser.append(data, allowPlaceholder = true)
         for (f in frames) {
             when (f.cmd) {
                 K10Protocol.IND_APRS_RX -> {
@@ -546,26 +575,29 @@ class K10BleManager(private val context: Context) {
         val g = gatt ?: throw IllegalStateException("Not connected")
         val ch = writeChar ?: throw IllegalStateException("Missing write characteristic")
         val maxChunk = max(20, _mtuSize.value)
-        check(data.size <= maxChunk) { "蓝牙包容量不足，请重连手台" }
         val writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        val ack = CompletableDeferred<Boolean>()
-        try {
-            pendingWriteAck = ack
-            val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(ch, data, writeType) == BluetoothGatt.GATT_SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                ch.writeType = writeType
-                @Suppress("DEPRECATION")
-                ch.value = data
-                @Suppress("DEPRECATION")
-                g.writeCharacteristic(ch)
+        val chunks = K10Protocol.bleChunks(data, maxChunk)
+        for (part in chunks) {
+            check(g === gatt) { "蓝牙已断开" }
+            val ack = CompletableDeferred<Boolean>()
+            try {
+                pendingWriteAck = ack
+                val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    g.writeCharacteristic(ch, part, writeType) == BluetoothGatt.GATT_SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    ch.writeType = writeType
+                    @Suppress("DEPRECATION")
+                    ch.value = part
+                    @Suppress("DEPRECATION")
+                    g.writeCharacteristic(ch)
+                }
+                check(ok && withTimeout(2500L) { ack.await() }) { "手台未确认 FFF2 写入" }
+            } finally {
+                if (pendingWriteAck === ack) pendingWriteAck = null
             }
-            check(ok && withTimeout(2500L) { ack.await() }) { "手台未接收 FFF2 写入" }
-        } finally {
-            if (pendingWriteAck === ack) pendingWriteAck = null
+            _txBytes.value += part.size
         }
-        _txBytes.value += data.size
     }
 
     suspend fun sendCommand(
@@ -580,7 +612,11 @@ class K10BleManager(private val context: Context) {
         pendingCmd = expectReply
         pendingDeferred = deferred
         try {
-            writeRaw(frame)
+            try {
+                writeRaw(frame)
+            } catch (e: TimeoutCancellationException) {
+                throw IllegalStateException("FFF2 写入未获蓝牙回执", e)
+            }
             val reply = withTimeout(timeoutMs) { deferred.await() }
             delay(100)
             reply
@@ -588,6 +624,9 @@ class K10BleManager(private val context: Context) {
             if (pendingDeferred === deferred) {
                 pendingDeferred = null
                 pendingCmd = -1
+            }
+            if (e is TimeoutCancellationException && expectReply == K10Protocol.REP_HANDSHAKE) {
+                throw IllegalStateException("蓝牙已连接，手台没有回复固件握手。请断开其他客户端后重连", e)
             }
             throw e
         }

@@ -66,6 +66,13 @@ object K10Protocol {
     const val MAX_FLASH_ADDR: Long = 0x1FF000L
     const val MAX_FLASH_CHUNK: Int = 128
 
+    fun bleChunks(frame: ByteArray, payloadSize: Int): List<ByteArray> {
+        require(payloadSize >= 20)
+        return (frame.indices step payloadSize).map { offset ->
+            frame.copyOfRange(offset, min(offset + payloadSize, frame.size))
+        }
+    }
+
     /** CRC-16/0x8408 (reflected, init 0xFFFF, final inverted) */
     fun crc16_8408(data: ByteArray): Int {
         var c = 0xFFFF

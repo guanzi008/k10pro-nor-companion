@@ -65,6 +65,7 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
     val txBytes by vm.ble.txBytes.collectAsState()
     val rxBytes by vm.ble.rxBytes.collectAsState()
     val logs by vm.ble.recentLogs.collectAsState()
+    val connectionStatus by vm.statusBanner.collectAsState()
 
     val statusColor = when (state) {
         is BleConnectionState.Connected -> K10Green
@@ -113,6 +114,10 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        connectionStatus?.let {
+                                            Text(it, style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                     }
                                 }
                                 if (state.isConnected || state is BleConnectionState.Connecting) {
