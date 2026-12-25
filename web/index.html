@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#162624">
+  <title>K10 Pro 工作台</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap masthead">
+      <a class="brand" href="./">K10 Pro 工作台</a>
+      <a class="source" href="https://github.com/guanzi008/k10pro-nor-companion">GitHub</a>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="modebar" role="tablist" aria-label="工作模式">
+      <button id="tab-radio" type="button" role="tab" aria-controls="radio" aria-selected="true">连接真机</button>
+      <button id="tab-sim" type="button" role="tab" aria-controls="sim" aria-selected="false" tabindex="-1">离线模拟</button>
+    </div>
+    <section id="radio" role="tabpanel" aria-labelledby="tab-radio">
+      <div class="panels">
+        <section class="card connection" aria-labelledby="connect-title">
+          <h1 id="connect-title">连接手台</h1>
+          <p id="platform">电脑接 USB 数据线。蓝牙连接前，在手台开启蓝牙。</p>
+          <label for="report-mode">蓝牙上报模式</label>
+          <select id="report-mode">
+            <option value="stock">原厂 APRS</option>
+            <option value="kiss">APRS / KISS</option>
+            <option value="nmea">GPS / NMEA</option>
+          </select>
+          <p class="hint">选择手台当前的蓝牙上报模式。</p>
+          <label class="passive"><input id="passive" type="checkbox"> 仅接收上报</label>
+          <div class="buttons">
+            <button id="usb" type="button">USB 连接</button>
+            <button id="ble" type="button" class="secondary">蓝牙连接</button>
+            <button id="disconnect" type="button" class="secondary" hidden>断开</button>
+          </div>
+          <p id="radio-status" class="status" role="status">等待连接</p>
+        </section>
+        <section class="card" aria-labelledby="tools-title">
+          <h2 id="tools-title">写频与安装</h2>
+          <p>断开工作台后，在对应工具中连接手台。</p>
+          <div class="links">
+            <a href="https://guanzi008.github.io/k10pro-cps-web/" target="_blank" rel="noopener noreferrer">写频与设置 <span aria-hidden="true">↗</span></a>
+            <a href="https://guanzi008.github.io/k10pro-nor-web/" target="_blank" rel="noopener noreferrer">安装固件、资源和插件 <span aria-hidden="true">↗</span></a>
+            <a id="app-download" href="https://github.com/guanzi008/k10pro-nor-companion/releases/latest" target="_blank" rel="noopener noreferrer">下载 Android App <span aria-hidden="true">↗</span></a>
+          </div>
+        </section>
+      </div>
+      <section class="card" aria-labelledby="channels-title">
+        <div class="section-head">
+          <h2 id="channels-title">信道</h2>
+          <form id="channel-form" class="channel-form">
+            <label>起始<input id="first" type="number" min="1" max="999" value="1" required></label>
+            <label>数量<input id="count" type="number" min="1" max="64" value="16" required></label>
+            <button id="read-channels" class="secondary" disabled>读取</button>
+          </form>
+        </div>
+        <p id="channel-status" class="hint" role="status">连接后读取指定范围的信道。</p>
+        <div class="table-scroll" hidden id="channel-table">
+          <table>
+            <thead><tr><th>信道</th><th>名称</th><th>接收频率 (MHz)</th><th>APRS 接收</th></tr></thead>
+            <tbody id="channel-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="card" aria-labelledby="reports-title">
+        <div class="section-head"><h2 id="reports-title">APRS 与 GPS</h2><button id="clear" class="secondary" type="button" disabled>清空记录</button></div>
+        <p id="report-status" class="hint" role="status">蓝牙连接后接收手台上报。</p>
+        <ol id="reports" class="reports"></ol>
+      </section>
+    </section>
+    <section id="sim" role="tabpanel" aria-labelledby="tab-sim" hidden>
+      <div class="panels sim-panels">
+        <section class="card sim-setup" aria-labelledby="sim-title">
+          <h1 id="sim-title">模拟手台</h1>
+          <label for="replay-image">回放固件</label>
+          <select id="replay-image"><option value="standard">8.01.53 标准版</option><option value="direct">8.01.53 直输版</option></select>
+          <p class="hint">画面来自固件指令回放，可操作应用列表和示例插件。</p>
+          <div class="buttons"><button id="replay-run" type="button">开始回放</button><button id="sim-stop" class="secondary" type="button" disabled>关闭</button></div>
+          <details id="full-sim">
+            <summary>Farad 整机模拟（开发预览）</summary>
+            <p class="hint">当前 8.01.53 整机启动仍在验证。</p>
+            <label for="firmware">8.01.53 应用映像 <span class="hint">main.raw 或 mainDirect.raw</span></label>
+            <input id="firmware" type="file" accept=".raw,.bin,application/octet-stream">
+            <label for="nor">4 MiB NOR 镜像 <span class="hint">可选</span></label>
+            <input id="nor" type="file" accept=".nor,.bin,.raw,application/octet-stream">
+            <p class="hint">文件在本机浏览器中读取。</p>
+            <button id="sim-run" type="button" class="secondary" disabled>运行本地映像</button>
+            <a id="build-link" class="text-link" href="https://github.com/guanzi008/k10pro-nor-companion#离线模拟" target="_blank" rel="noopener noreferrer">准备映像</a>
+          </details>
+          <p id="sim-status" class="status" role="status">可以开始回放</p>
+        </section>
+        <section class="card radio-panel" aria-label="模拟手台面板">
+          <div class="handset">
+            <div class="radio-label">UV-K10 PRO</div>
+            <div class="bezel"><canvas id="lcd" width="128" height="64" role="img" aria-label="模拟手台 128 × 64 屏幕"></canvas></div>
+            <div class="keypad" id="keypad" aria-label="模拟手台按键"></div>
+          </div>
+          <p class="hint keypad-hint">长按 8 打开应用列表。MENU 进入系统与插件容量，EXIT 返回。</p>
+        </section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
