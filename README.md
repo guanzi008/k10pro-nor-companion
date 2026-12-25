@@ -2,20 +2,23 @@
 
 [打开网页版](https://guanzi008.github.io/k10pro-nor-companion/) · [Android APK](https://github.com/guanzi008/k10pro-nor-companion/releases/latest) · [Farad fork](https://github.com/guanzi008/farad/tree/k10pro-companion)
 
-配套固件为 UV-K10 Pro 中文 8.01.53 标准版和直输版。USB 和蓝牙可读写已存信道。安装工作台固件和配套 NOR 资源后，通过蓝牙可读取实时 A/B、临时调频、控制 Si4732，以及接收音频。原厂 APRS、KISS、GPS/NMEA 上报继续支持。
+适配 UV-K10 Pro 中文 8.01.53 标准版和直输版。USB 和蓝牙可读写已存信道。安装工作台固件和配套 NOR 资源后，通过蓝牙可读取实时 A/B、临时调频、控制 Si4732，以及接收音频。原厂 APRS、KISS、GPS/NMEA 上报继续支持。
+
+Android 版沿用 K10 BLE Plus v1.3.6 的原生界面。底栏从左到右是地图、卫星、电台、频道和设置。使用电台页的 **连接** 扫描手台。如果已经安装配套工作台固件和 NOR 资源，直接更新 APK 即可。 [f0c 上游版本](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)
 
 ## 连接真机
 
 1. USB 用桌面 Chrome 或 Edge。在手台开机后点 **USB 连接**，授权对应串口。
-2. 蓝牙先在手台打开蓝牙。工作台选择与手台一致的上报模式，再点 **蓝牙连接**。勾选 **仅接收上报** 时，工作台订阅 `FFF3`，等候手台主动上报。
+2. 蓝牙先在手台打开蓝牙。Android App 根据配套固件返回的状态识别上报模式。网页版选择与手台一致的上报模式，再点 **蓝牙连接**。勾选 **仅接收上报** 时，网页订阅 `FFF3` 并等候手台主动上报。
 3. 连接后可按范围读取、筛选、编辑已存信道并导出 CSV。频段属性沿用手台配置，跨频段调整和批量写频使用页内写频工具。固件和插件继续用现有安装入口。
 4. 临时调频会在手机发出恢复命令、手台按键、PTT 或蓝牙断开时结束。音频使用手台的原厂 APRS 上报模式。使用 Android App 可接收 SSTV 或导入 PCM WAV 解码。
 
 ## 音频和卫星
 
-- 接收音频支持实时播放、手动录音和随静噪录音。工作台保存最近 12 段录音到当前浏览器或 App 的存储，可另存 WAV。Android 听音使用原生 AudioTrack，可在关闭扬声器播放的同时解码 SSTV。
+- 接收音频支持实时播放、随静噪录音和 WAV 导出。Android 的 **接收音频** 详情页可在关闭手机扬声器时解码 SSTV，也可选择 **导入 WAV 解码**。支持 8–48 kHz、16 位单声道 PCM WAV，最大 10 MB。网页版保存最近 12 段录音。
 - 卫星页可以用手台 GPS 或手填坐标作为观测点，下载或导入轨道数据并计算 24 小时内的过境。开启跟踪后按多普勒补偿接收频率，到地平线以下恢复机身设置。轨道来源为 CelesTrak，计算使用 satellite.js。 [CelesTrak GP 数据格式](https://celestrak.org/NORAD/documentation/gp-data-formats.php)
 - 带 Si4732 的手台支持 AM、LSB、USB 调谐、滤波、AGC、音量和 BFO。短波声音由手台扬声器播放。
+- Android 的 APRS-IS 在地图页连接。留空口令可以订阅台站，要把收到的报文转发到 APRS-IS 时请填写自己的登录口令。
 
 ## 仿真模式
 
@@ -35,10 +38,10 @@ python3 -m http.server 8080 --directory web
 ## 构建 App
 
 ```sh
-./android/gradlew -p android assembleDebug
+./android/gradlew -p android assembleDebug testDebugUnitTest
 ```
 
-Android 8.0 及以上支持安装，包名为 `io.github.guanzi008.k10companion`。蓝牙扫描、GATT 及 SSTV 解码复用 f0c 源码。Android 调试 APK 使用本机调试证书签名。
+Android 8.0 及以上支持安装，包名为 `io.github.guanzi008.k10companion`。GitHub Release 的 APK 沿用本项目已有签名，可覆盖更新工作台 App。自行构建的调试 APK 使用本机签名。
 
 在装好 Xcode 与 XcodeGen 的 Mac 上构建 iPhone 版。最低 iOS 16。真机安装时在 Xcode 指定签名团队。
 
@@ -57,5 +60,5 @@ open ios/K10ProCompanion.xcodeproj
 - `node tests/arm-serial.mjs <仿真 Python> <8.01.49 归档目录>` 从两份本地 8.01.53 应用映像回放 USB 握手和读取信道。
 - `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录>` 把客户端帧送入工作台固件的 BLE 串口接收环，核对调频恢复、写频回读、短波和 WAV。
 - `tests/browser-radio.mjs` 用 Playwright 将移动宽度下的页面连接到同一 ARM 仿真。可用 `K10_PLAYWRIGHT` 指定 Playwright 模块、`K10_CHROMIUM` 指定浏览器。
-- `tests/android-sstv.mjs` 接到调试 APK 的 WebView CDP，导入生成的 Robot 36 WAV 并检查原生解码后的图像。
+- 设置 `K10_ARM_PY` 为包含 Unicorn 的 Python 路径、`K10_ARM_ARCHIVE` 为 8.01.49 仿真归档目录后运行 `testDebugUnitTest`。Kotlin 客户端会向两种本地工作台映像回放真实 BLE 握手和收发帧，验证中文信道、GPS、调频恢复、短波及 ADPCM。
 - `android/LICENSE` 和 `android/NOTICE` 保留 [f0c Android 源码](https://github.com/f0c/uv-k10-pro-firmware-custom/tree/44b53225f185380c2588606f801d3cbfa36adc77/android) 的许可和归属。Farad WASM 对应源码固定在 [fork 提交](https://github.com/guanzi008/farad/tree/e9c6f9e0b274efe32be2eb2dda9ad8707a10346a)。
