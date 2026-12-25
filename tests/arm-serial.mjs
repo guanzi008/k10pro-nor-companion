@@ -6,13 +6,14 @@ import { fileURLToPath } from 'node:url';
 import { RadioSession } from '../web/protocol/radio.mjs';
 import { ByteQueue } from '../web/protocol/transports.mjs';
 
-const [python, archive] = process.argv.slice(2);
+const [python, archive, flag] = process.argv.slice(2);
 if (!python || !archive) throw new Error('node tests/arm-serial.mjs <python-with-unicorn> <archive>');
 const fixture = fileURLToPath(new URL('./arm-serial.py', import.meta.url));
 
 for (const variant of ['main', 'mainDirect']) {
   const receive = new ByteQueue();
-  const processFixture = spawn(python, [fixture, archive, variant], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const processFixture = spawn(python, [fixture, archive, variant, ...(flag ? [flag] : [])],
+    { stdio: ['pipe', 'pipe', 'inherit'] });
   const lines = createInterface({ input: processFixture.stdout });
   processFixture.on('error', error => receive.close(error));
   processFixture.on('exit', () => receive.close());
@@ -31,10 +32,11 @@ for (const variant of ['main', 'mainDirect']) {
   });
   try {
     assert.equal(await session.identify(), '8.01.53');
+    assert.equal(session.installerVersion, flag === '--companion' ? 15 : 14);
     const channels = await session.channels(1, 16);
     assert.deepEqual(channels.map(channel => channel.number), Array.from({ length: 16 }, (_, index) => index + 1));
     assert.equal(channels[0].frequency, 435000000);
     assert.equal(channels[15].frequency, 145375000);
-    console.log(`${variant}: 8.01.53, installer protocol 14, 16 stock channels`);
+    console.log(`${variant}: 8.01.53, installer protocol ${session.installerVersion}, 16 stock channels`);
   } finally { session.close(); lines.close(); }
 }

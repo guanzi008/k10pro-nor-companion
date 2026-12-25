@@ -2,7 +2,7 @@
 
 [打开网页版](https://guanzi008.github.io/k10pro-nor-companion/) · [Android APK](https://github.com/guanzi008/k10pro-nor-companion/releases/latest) · [Farad fork](https://github.com/guanzi008/farad/tree/k10pro-companion)
 
-配套固件为 UV-K10 Pro 中文 8.01.53 标准版和直输版，应用协议 14。桌面浏览器走 USB 数据线，支持 Web Bluetooth 的浏览器和手机 App 走 BLE。连接后可以读取信道，或查看原厂 APRS、KISS、GPS/NMEA 上报。
+配套固件为 UV-K10 Pro 中文 8.01.53 标准版和直输版。USB 读信道支持公开固件的应用协议 14，也支持本地工作台固件的协议 15。桌面浏览器走 USB 数据线，支持 Web Bluetooth 的浏览器和手机 App 走 BLE。连接后可以读取信道，或查看原厂 APRS、KISS、GPS/NMEA 上报。
 
 ## 连接真机
 

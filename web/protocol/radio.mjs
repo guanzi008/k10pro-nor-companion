@@ -86,9 +86,13 @@ export class RadioSession {
       const payload = Uint8Array.of(255, 0, 1, 0);
       const reply = await this.request(encodeMessage(APP_REQUEST, payload), APP_REPLY,
         reply => payload.every((byte, index) => reply[index] === byte));
-      if (reply.payload.length !== 8 || reply.payload[4] || reply.payload[5] !== 14 || reply.payload[6] !== 16 || reply.payload[7]) {
-        throw new Error('手台未报告配套的 8.01.53 NOR 应用协议 14');
+      const version = reply.payload[5];
+      const expectedSize = version === 15 ? 16 : 8;
+      if (reply.payload.length !== expectedSize || reply.payload[4] || ![14, 15].includes(version) ||
+          reply.payload[6] !== 16 || reply.payload[7]) {
+        throw new Error('手台未报告配套的 8.01.53 NOR 应用协议');
       }
+      this.installerVersion = version;
     }
     this.identity = identity.firmware;
     this.locked = identity.passwordValid !== 0;

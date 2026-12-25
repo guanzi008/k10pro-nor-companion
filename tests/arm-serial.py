@@ -14,6 +14,7 @@ def main():
     parser.add_argument('archive', type=Path)
     parser.add_argument('variant', choices=('main', 'mainDirect'))
     parser.add_argument('--firmware', type=Path, default=Path(__file__).resolve().parents[2] / 'firmware')
+    parser.add_argument('--companion', action='store_true')
     args = parser.parse_args()
 
     sys.path.insert(0, str(args.firmware.resolve()))
@@ -41,7 +42,10 @@ def main():
                     self.upload_replies.append(data)
             return_to_caller(cpu)
 
-    panel = UsbPanel((args.firmware / 'build' / f'{args.variant}.raw').read_bytes(), replay.fixture())
+    directory = args.firmware / 'build'
+    if args.companion:
+        directory /= 'companion'
+    panel = UsbPanel((directory / f'{args.variant}.raw').read_bytes(), replay.fixture())
     for address, callback in [(0x0801BA20, read_clocks), (0x0801A348, return_to_caller)]:
         panel.uc.hook_add(UC_HOOK_CODE, callback, begin=address, end=address)
 
