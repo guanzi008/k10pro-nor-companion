@@ -4,6 +4,7 @@ package io.github.guanzi008.k10companion
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.app.AlertDialog
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +16,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.ListView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
@@ -36,7 +38,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var web: WebView
     private var session: String? = null
     private var connectId = 0
-    private var picker: android.app.AlertDialog? = null
+    private var picker: AlertDialog? = null
+    private var pickerList: ListView? = null
     private var chosenFile: ValueCallback<Array<Uri>>? = null
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -153,33 +156,37 @@ class MainActivity : ComponentActivity() {
 
     private fun scan() {
         if (session == null) return
-        val dialog = android.app.AlertDialog.Builder(this)
+        val list = ListView(this).apply {
+            minimumHeight = (100 * resources.displayMetrics.density).toInt()
+        }
+        val dialog = AlertDialog.Builder(this)
             .setTitle("选择 K10 Pro")
-            .setItems(arrayOf("正在扫描附近的手台…"), null)
+            .setView(list)
             .setNegativeButton("取消") { _, _ -> fail("已取消连接") }
+            .setNeutralButton("重新扫描", null)
             .setOnCancelListener { fail("已取消连接") }
             .create()
         picker = dialog
+        pickerList = list
         dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { radio.startScan() }
         radio.startScan()
         updatePicker()
     }
 
     private fun updatePicker() {
         val dialog = picker ?: return
+        val list = pickerList ?: return
         val devices = radio.discoveredDevices.value
-        val list = dialog.listView
         val labels = devices.map { it.name + "  ·  " + it.address }
         val scanning = radio.state.value is BleConnectionState.Scanning
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = !scanning
         list.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_list_item_1,
-            labels.ifEmpty { listOf(if (scanning) "正在扫描附近的手台…" else "未发现手台，点此重新扫描") })
+            labels.ifEmpty { listOf(if (scanning) "正在扫描附近的手台…" else "未发现手台") })
         list.setOnItemClickListener { _, _, position, _ ->
-            val device = devices.getOrNull(position)
-            if (device == null) {
-                if (!scanning) radio.startScan()
-                return@setOnItemClickListener
-            }
+            val device = devices.getOrNull(position) ?: return@setOnItemClickListener
             picker = null
+            pickerList = null
             dialog.dismiss()
             radio.connect(device.address)
         }
@@ -204,6 +211,7 @@ class MainActivity : ComponentActivity() {
         connectId = 0
         picker?.dismiss()
         picker = null
+        pickerList = null
         runCatching { radio.disconnect() }
     }
 
