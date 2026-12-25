@@ -205,6 +205,7 @@ export function bindLivePanel(el, showStatus) {
     el('refresh-live').hidden = true;
     el('restore-tune').disabled = true;
     el('sw-close').disabled = true;
+    el('tune-form').querySelector('[type="submit"]').disabled = true;
     showStatus(liveNote, idlePrompt());
     renderAudio();
   }
@@ -247,6 +248,7 @@ export function bindLivePanel(el, showStatus) {
     }
     shortwave = state.control === 2;
     el('sw-close').disabled = !shortwave;
+    el('tune-form').querySelector('[type="submit"]').disabled = satTuning || shortwave || manualRequest;
     renderAudio();
   }
 
@@ -308,6 +310,7 @@ export function bindLivePanel(el, showStatus) {
   async function tune(target, options, kind) {
     if (!target?.live || target.closed) throw Error('请连接工作台固件的蓝牙');
     if (satTuning && kind !== 'satellite') throw Error('请先停止卫星跟踪');
+    if (shortwave) throw Error('请先退出短波收听');
     await target.tune(options);
     if (session === target) {
       manualTune = kind === 'manual';
@@ -349,6 +352,8 @@ export function bindLivePanel(el, showStatus) {
     const target = session;
     if (manualRequest) return;
     manualRequest = true;
+    const submit = el('tune-form').querySelector('[type="submit"]');
+    submit.disabled = true;
     try {
       await tune(target, {
         hz: parseMHz(el('tune-frequency').value), side: Number(el('tune-side').value),
@@ -358,7 +363,12 @@ export function bindLivePanel(el, showStatus) {
       showStatus(liveNote, '临时接收频率已生效。');
       if (!audio.active) await refresh();
     } catch (error) { showStatus(liveNote, error.message, true); }
-    finally { manualRequest = false; }
+    finally {
+      if (session === target) {
+        manualRequest = false;
+        submit.disabled = satTuning || shortwave || !target?.live;
+      }
+    }
   });
   el('restore-tune').addEventListener('click', async () => {
     try {
@@ -419,6 +429,7 @@ export function bindLivePanel(el, showStatus) {
   function swStatus(state) {
     shortwave = state.active;
     el('sw-close').disabled = !shortwave;
+    el('tune-form').querySelector('[type="submit"]').disabled = shortwave || satTuning || manualRequest;
     showStatus(swNote, !state.available ? '等不到短波状态，请检查配套 NOR 资源。' : !state.present ?
       '手台未检测到 Si4732。' : state.active ?
       `${['FM', 'AM', 'LSB', 'USB'][state.mode]} ${formatMHz(state.hz)} MHz · RSSI ${state.rssi} dBμV · SNR ${state.snr} dB` : 'Si4732 就绪。');
@@ -458,7 +469,10 @@ export function bindLivePanel(el, showStatus) {
     bind, startPolling, shutdown, tune, stopTuning,
     onAudio: (command, data) => audio.feed(command, data),
     gps: () => snapshot?.gps.position,
-    onSatelliteTracking: enabled => { satTuning = enabled; },
+    onSatelliteTracking: enabled => {
+      satTuning = enabled;
+      el('tune-form').querySelector('[type="submit"]').disabled = enabled || shortwave || !session?.live;
+    },
     canTrack: () => Boolean(session?.live && !shortwave && !shuttingDown),
     safeToEdit: () => !audio.active && !audioPending && !shortwave && !manualTune && !satTuning,
     enterTracking,
