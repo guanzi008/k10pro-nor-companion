@@ -1,0 +1,29 @@
+name: K10ProCompanion
+options:
+  deploymentTarget:
+    iOS: '16.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+targets:
+  K10ProCompanion:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Site
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.guanzi008.k10companion
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: K10 Pro 工作台
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSBluetoothAlwaysUsageDescription: 连接 K10 Pro 手台，读取信道并接收 APRS 与 GPS 上报。
+        UILaunchScreen: {}
