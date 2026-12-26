@@ -10,7 +10,7 @@ const FRONT_KEYS = [
   [5, '7', '7', 'H/L', 'pqrs'], [9, '8', '8', 'Spec', 'tuv'], [13, '9', '9', 'Call', 'wxyz'], [17, '#', '#', 'Dial', 'lock'],
 ];
 const SIDE_KEYS = [
-  [18, 'PTT', 'F5'], [0, '侧键 1', 'F6'], [1, '侧键 2', 'F7'], [19, '侧键 3', 'F8'],
+  [18, 'PTT'], [0, '侧键 1', 'F6'], [1, '侧键 2', 'F7'], [19, '侧键 3', 'F8'],
 ];
 const LCD_DARK = Uint8Array.of(48, 59, 52, 255);
 const LCD_LIT = Uint8Array.of(25, 30, 24, 255);
@@ -45,6 +45,17 @@ export function attachSimulator(el, showStatus) {
     ctx.putImageData(pixels, 0, 0);
   }
 
+  function updatePtt() {
+    const ptt = keys.get(18);
+    const transmitting = Boolean(remote?.talking && remote.held);
+    handset.dataset.transmitting = String(transmitting);
+    ptt.setAttribute('aria-pressed', String(transmitting));
+    const label = ptt.querySelector('.ptt-action');
+    label.hidden = !remote?.canTalk;
+    label.textContent = transmitting ? '发射' : remote?.pendingUp ? '松开' : remote?.held ? '等待' : '按住';
+    ptt.title = remote?.canTalk ? '按住 PTT 讲话，松开结束' : 'PTT';
+  }
+
   function send(key, input, down, cancelled = false) {
     if (!running || (remote && key === 18 && !remote.canTalk)) return;
     const pressed = held.get(key) ?? new Set();
@@ -59,6 +70,7 @@ export function attachSimulator(el, showStatus) {
     if (remote) {
       if (key === 18) {
         remote.ptt(isDown);
+        updatePtt();
         return;
       }
       if (isDown) starts.set(key, performance.now());
@@ -86,6 +98,7 @@ export function attachSimulator(el, showStatus) {
     power.setAttribute('aria-pressed', String(active));
     choice.disabled = file.disabled = nor.disabled = active;
     for (const [key, button] of keys) button.disabled = !running || Boolean(remote && key === 18 && !remote.canTalk);
+    updatePtt();
   }
 
   function addKeys(container, definitions) {
@@ -105,6 +118,12 @@ export function attachSimulator(el, showStatus) {
       if (key === 20) legend.classList.add('channel-mark');
       if (key === 16) legend.classList.add('has-lock');
       button.append(legend);
+      if (key === 18) {
+        const action = document.createElement('span');
+        action.className = 'ptt-action';
+        action.setAttribute('aria-hidden', 'true');
+        button.append(action);
+      }
       if (secondary) {
         const caption = document.createElement('span');
         caption.className = 'key-caption';
@@ -138,8 +157,7 @@ export function attachSimulator(el, showStatus) {
         }
       });
       keys.set(key, button);
-      // F5 is the browser reload shortcut. Never transmit on page refresh.
-      if (key !== 18) keyboard.set(shortcut, key);
+      if (shortcut) keyboard.set(shortcut, key);
       container.append(button);
     }
   }
@@ -243,7 +261,7 @@ export function attachSimulator(el, showStatus) {
       running = true;
       controls();
     }
-    el('handset').dataset.transmitting = String(handset.talking && handset.held);
+    updatePtt();
     draw(frame, true);
   }
   return { release, display, halt, boot, controls, simulating: () => Boolean(worker) };

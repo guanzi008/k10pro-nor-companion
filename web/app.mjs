@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs?v=serial2';
-import { RadioSession } from './protocol/radio.mjs?v=ptt2';
-import { attachSimulator } from './sim/panel.mjs?v=ptt2';
-import { Handset } from './protocol/panel.mjs?v=ptt2';
+import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs';
+import { RadioSession } from './protocol/radio.mjs';
+import { attachSimulator } from './sim/panel.mjs';
+import { Handset } from './protocol/panel.mjs';
 
 const el = id => document.getElementById(id);
 const usb = el('usb'), ble = el('ble'), disconnect = el('disconnect'), simulation = el('tab-sim');
@@ -26,7 +26,7 @@ function select(mode) {
   panel.controls();
   el('help').textContent = mode === simulation.id
     ? '用方向键选择，Enter 确认，Esc 返回。'
-    : '点按或长按机身按键。电源请在手台上操作。';
+    : '连接后按住网页左侧 PTT 讲话，松开结束。';
 }
 
 function stop(message, error = false) {
@@ -82,13 +82,13 @@ async function connect(mode) {
       if (active !== current) return;
       panel.display(pixels, handset);
       el('help').textContent = handset.canTalk
-        ? '在主屏按住 PTT，用手台麦克风讲话，松开结束。请仅在获准的信道发射。'
-        : '网页 PTT 需要新版工作台固件和配套资源。';
-      if (!handset.canTalk) status('已连接 · 当前固件不支持网页 PTT，请更新工作台固件和资源。', true);
+        ? '按住左侧 PTT，对着手台麦克风讲话，松开结束。'
+        : '安装新版工作台固件后，正常开机并连接安装页更新资源。';
+      if (!handset.canTalk) status('已连接 · 未检测到 PTT 接口', true);
       else if (handset.notice) status(handset.notice, true);
       else if (handset.pendingUp) status('正在松开 PTT…');
       else if (handset.held) status(handset.talking ? '发射中 · 请对手台麦克风讲话' : 'PTT 已按下，等待手台确认…');
-      else status(`已连接 · ${firmware} · ${wireless ? '蓝牙' : 'USB'}${handset.shortPages ? ' · 分段读屏' : ''}`);
+      else status(`已连接 · ${firmware} · ${wireless ? '蓝牙' : 'USB'}${handset.shortPages ? ' · 分段读屏' : ''} · PTT 就绪`);
     }, status);
     await handset.run();
   } catch (error) {

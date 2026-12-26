@@ -270,7 +270,19 @@ select { border: 1px solid #b1bebb; border-radius: 7px; padding: 8px; background
   gap: 4px;
 }
 .side-keys .radio-key { border-radius: 7px 3px 3px 7px; justify-content: start; padding-left: 4px; }
-.side-keys .radio-key[data-key="18"] { min-height: clamp(53px, 20cqw, 68px); border-left: 3px solid #398fc0; }
+.side-keys .radio-key[data-key="18"] {
+  min-height: clamp(58px, 20cqw, 68px);
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 2px;
+  background: linear-gradient(155deg, #246989, #16475f);
+  border-left: 3px solid #63c8eb;
+  -webkit-touch-callout: none;
+}
+.side-keys [data-key="18"] .key-legend { font-size: 13px; }
+.side-keys .ptt-action { font-size: 11px; }
+.side-keys .radio-key[data-key="18"].is-held { background: #92530d; border-color: #efb662; }
 .side-keys .radio-key[data-key="19"] { background: linear-gradient(135deg, #156687, #194361); }
 .side-keys .key-legend { font-size: .58rem; }
 
@@ -303,3 +315,5 @@ select { border: 1px solid #b1bebb; border-radius: 7px; padding: 8px; background
   background: #b02f25;
   border-color: #ff6d58;
 }
+#sim:has(.handset[data-transmitting="true"]) #sim-status { color: #a5231d; font-weight: 650; }
+#sim:has(.handset[data-transmitting="true"]) #sim-status::before { background: currentColor; }
