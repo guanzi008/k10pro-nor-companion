@@ -178,3 +178,43 @@ test('read is gated by the firmware and stock password flag', async () => {
     assert.equal(f.requests.length, 1);
   } finally { session.close(); }
 });
+
+test('Web Serial retries the selected port without closing an unacquired handle', async () => {
+  let chose = 0, opens = 0, closes = 0;
+  const port = {
+    async open() {
+      if (++opens === 1) throw new DOMException('Failed to open serial port.', 'NetworkError');
+      this.readable = new ReadableStream();
+      this.writable = new WritableStream();
+    },
+    async setSignals() {},
+    async close() {
+      assert.equal(this.readable.locked || this.writable.locked, false);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      closes++;
+    },
+  };
+  const serial = {async requestPort() { chose++; return port; }};
+  const link = await WebSerialTransport.request({serial});
+  assert.deepEqual([chose, opens, closes], [1, 2, 0]);
+  const pending = link.close();
+  assert.equal(link.opened, false);
+  await assert.rejects(new WebSerialTransport(port).open(), {code:'CONNECTION_CLOSING'});
+  assert.equal(await pending, true);
+  assert.equal(closes, 1);
+  assert.equal(await (await new WebSerialTransport(port).open()).close(), true);
+  assert.equal(closes, 2);
+});
+
+test('Web Serial cancels retry without sending, reopening or closing another owner', async () => {
+  const cancel = new AbortController();
+  let calls = 0;
+  const port = {async open() {
+    calls++;
+    throw new DOMException('Failed to open serial port.', 'NetworkError');
+  }, async close() { calls++; }};
+  await assert.rejects(WebSerialTransport.request({
+    serial:{async requestPort() { return port; }}, signal:cancel.signal, onRetry:()=>cancel.abort(),
+  }), {code:'CANCELLED'});
+  assert.equal(calls, 1);
+});

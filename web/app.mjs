@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs?v=fff2';
+import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs?v=serial2';
 import { RadioSession } from './protocol/radio.mjs?v=panel1';
 import { attachSimulator } from './sim/panel.mjs?v=panel1';
 import { Handset } from './protocol/panel.mjs?v=panel1';
@@ -7,6 +7,7 @@ import { Handset } from './protocol/panel.mjs?v=panel1';
 const el = id => document.getElementById(id);
 const usb = el('usb'), ble = el('ble'), disconnect = el('disconnect'), simulation = el('tab-sim');
 let active = null;
+let releasing = null;
 
 function showStatus(element, text, error = false) {
   element.textContent = text;
@@ -18,7 +19,7 @@ const status = (text, error = false) => showStatus(el('sim-status'), text, error
 function select(mode) {
   for (const button of [usb, ble, simulation]) {
     button.setAttribute('aria-pressed', String(mode === button.id));
-    button.disabled = button !== simulation && active !== null;
+    button.disabled = (button !== simulation && active !== null) || (button === usb && releasing !== null);
   }
   disconnect.hidden = active === null;
   el('options').hidden = mode !== simulation.id;
@@ -34,6 +35,19 @@ function stop(message, error = false) {
   previous?.controller.abort();
   previous?.handset?.close();
   previous?.session?.close();
+  if (previous?.serial) {
+    const finalMessage = message;
+    const closing = releasing = previous.serial.close();
+    closing.then(released => {
+      if (releasing !== closing) return;
+      releasing = null;
+      usb.disabled = active !== null;
+      if (!active && !panel.simulating() && !error) {
+        status(released ? finalMessage : '串口仍在释放，请关闭占用串口的页面或重新插拔 USB。', !released);
+      }
+    });
+    if (!error) message = '正在释放 USB 串口…';
+  }
   panel.halt(message, error);
   select(null);
 }
@@ -52,8 +66,11 @@ async function connect(mode) {
     const transport = wireless
       ? await WebBluetoothTransport.request({...DEFAULT_K8_BLE_PROFILE, writeStrategy: 'chunked',
         mtuPayload: 20, interWriteDelayMs: 15, allowWriteWithoutResponse: true, ...options})
-      : await WebSerialTransport.request(options);
+      : await WebSerialTransport.request({...options, onRetry: () => {
+        if (active === current) status('暂时无法打开串口，正在重试…');
+      }});
     if (active !== current) { await transport.close(); return; }
+    if (!wireless) current.serial = transport;
     const session = current.session = new RadioSession(transport, {
       onDisconnect(error) { if (active === current) stop(error.message, true); },
     });
@@ -70,10 +87,22 @@ async function connect(mode) {
   } catch (error) {
     if (active !== current) return;
     const cancelled = error.name === 'NotFoundError';
-    stop(cancelled ? '已取消连接' : error.message, !cancelled);
+    let message = error.message;
+    if (!wireless && !current.serial && !cancelled) {
+      if (['NetworkError', 'InvalidStateError'].includes(error.name) ||
+          ['CONNECTION_CLOSING', 'CONNECTION_BUSY', 'CONNECTION_TIMEOUT'].includes(error.code)) {
+        message = '无法打开 USB 串口。请先断开插件中心、写频工具或其他工作台页面的连接，再点「USB 真机」。';
+      } else if (error.name === 'SecurityError' || error.name === 'NotAllowedError') {
+        message = '浏览器未授权访问串口，请允许本站连接 USB 设备。';
+      }
+    }
+    stop(cancelled ? '已取消连接' : message, !cancelled);
   }
 }
 
+el('installer').onclick = () => {
+  if (active?.serial || (active && usb.getAttribute('aria-pressed') === 'true')) stop('已断开');
+};
 usb.onclick = () => connect('usb');
 ble.onclick = () => connect('ble');
 disconnect.onclick = () => stop('已断开');
