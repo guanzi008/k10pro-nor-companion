@@ -20,7 +20,6 @@ from bumble.transport import open_transport
 
 PACKAGE = "io.github.guanzi008.k10companion"
 ACTIVITY = f"{PACKAGE}/io.github.f0c.k10bleplus.MainActivity"
-PAYLOAD = 20
 UI_DUMP = "/data/local/tmp/k10-gatt.xml"
 
 
@@ -51,20 +50,29 @@ class Android:
         self.run("shell", "input", "tap", str((x0 + x1) // 2), str((y0 + y1) // 2))
 
 
-def exercise(android, apk, address, variant):
+def exercise(android, apk, address, variant, mtu, write_without_response, missing_hello):
     android.run("shell", "am", "force-stop", PACKAGE)
     android.run("install", "-r", "-g", str(apk))
     android.run("shell", "am", "start", "-W", "-n", ACTIVITY)
     try:
         android.tap("BLE")
         # Scan for this variant if the app has not already reconnected to it.
+        identity = f"8.01.53 · MTU {mtu - 3} B"
+        failed = "固件握手失败 · FFF2 写入完成，FFF3 未收到有效的固件握手回复"
+        expected = failed if missing_hello else identity
         try:
-            android.find("8.01.53 · MTU 20 B", timeout=4)
+            android.find(expected, timeout=4)
         except AssertionError:
             android.tap("Scan")
             android.tap(address)
-        android.find("8.01.53 · MTU 20 B")
-        print(f"{variant}: Android GATT handshake at MTU 23", flush=True)
+        if missing_hello:
+            android.find(failed)
+            android.tap("Reconnect")
+        android.find(identity)
+        if missing_hello:
+            print(f"{variant}: FFF2 accepted, missing FFF3 reply released GATT and allowed reconnect", flush=True)
+        mode = "write without response" if write_without_response else "write with response"
+        print(f"{variant}: Android GATT handshake at MTU {mtu}, {mode}", flush=True)
         android.tap("Done & Return")
         android.tap("Channels")
         android.tap("64")
@@ -88,7 +96,7 @@ def exercise(android, apk, address, variant):
         android.tap("Disconnect")
         android.find("Not Connected")
         android.tap("Reconnect")
-        android.find("8.01.53 · MTU 20 B")
+        android.find(identity)
         android.tap("Done & Return")
         android.tap("Channels")
         android.tap("Read Radio")
@@ -99,7 +107,7 @@ def exercise(android, apk, address, variant):
         android.run("shell", "am", "force-stop", PACKAGE)
 
 
-async def serve(radio, board, incoming, notify):
+async def serve(radio, board, incoming, notify, payload, missing_hello):
     while True:
         request, link = await incoming.get()
         board.stdin.write((request + "\n").encode())
@@ -107,16 +115,20 @@ async def serve(radio, board, incoming, notify):
         reply = (await board.stdout.readline()).strip()
         if not reply:
             raise RuntimeError("ARM fixture stopped during BLE communication")
+        if reply.startswith(b"abcd3800bd02") and missing_hello:
+            missing_hello = False
+            continue
         if reply != b"-" and link is not None:
             data = bytes.fromhex(reply.decode())
-            for start in range(0, len(data), PAYLOAD):
-                await radio.notify_subscriber(link, notify, data[start:start + PAYLOAD])
+            for start in range(0, len(data), payload):
+                await radio.notify_subscriber(link, notify, data[start:start + payload])
 
 
 async def run(args):
     address = "C0:12:34:56:78:53" if args.variant == "main" else "C0:12:34:56:78:54"
     name = "UV-K10Pro-SIM"
     android = Android(args.adb, args.serial)
+    payload = args.mtu - 3
     fixture = Path(__file__).with_name("arm-ble.py")
     board = await asyncio.create_subprocess_exec(
         sys.executable, fixture, args.archive.resolve(), args.variant, "--install",
@@ -124,7 +136,7 @@ async def run(args):
     try:
         async with await open_transport(f"tcp-client:127.0.0.1:{args.hci_port}") as hci:
             radio = Device.with_hci(name, Address(address), hci.source, hci.sink)
-            radio.gatt_server.max_mtu = PAYLOAD + 3
+            radio.gatt_server.max_mtu = args.mtu
             incoming = asyncio.Queue()
 
             def connected(link):
@@ -132,13 +144,15 @@ async def run(args):
                 incoming.put_nowait(("reconnect", None))
 
             def write(link, data):
-                if len(data) > PAYLOAD:
+                if len(data) > payload:
                     raise ATT_Error(ErrorCode.INVALID_ATTRIBUTE_LENGTH)
                 incoming.put_nowait((data.hex(), link))
 
             notify = Characteristic("FFF3", Characteristic.Properties.NOTIFY,
                                     Characteristic.Permissions.READABLE)
-            transmit = Characteristic("FFF2", Characteristic.Properties.WRITE,
+            properties = (Characteristic.Properties.WRITE_WITHOUT_RESPONSE
+                          if args.without_response else Characteristic.Properties.WRITE)
+            transmit = Characteristic("FFF2", properties,
                                       Characteristic.Permissions.WRITEABLE, CharacteristicValue(write=write))
             radio.add_service(Service("FF12", [transmit, notify]))
             radio.on(radio.EVENT_CONNECTION, connected)
@@ -149,8 +163,10 @@ async def run(args):
                 (AdvertisingData.COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS, b"\x12\xff"),
                 (AdvertisingData.COMPLETE_LOCAL_NAME, name.encode()),
             ])))
-            bridge = asyncio.create_task(serve(radio, board, incoming, notify))
-            test = asyncio.create_task(asyncio.to_thread(exercise, android, args.apk, address, args.variant))
+            bridge = asyncio.create_task(serve(radio, board, incoming, notify, payload, args.drop_first_hello))
+            test = asyncio.create_task(asyncio.to_thread(
+                exercise, android, args.apk, address, args.variant, args.mtu,
+                args.without_response, args.drop_first_hello))
             try:
                 done, _ = await asyncio.wait((bridge, test), return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
@@ -171,6 +187,9 @@ if __name__ == "__main__":
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--serial", required=True)
     parser.add_argument("--hci-port", type=int, default=22378)
+    parser.add_argument("--mtu", type=int, choices=(23, 247), default=247)
+    parser.add_argument("--without-response", action="store_true")
+    parser.add_argument("--drop-first-hello", action="store_true")
     options = parser.parse_args()
     if not re.fullmatch(r"emulator-\d+", options.serial):
         parser.error("--serial must identify the Android test emulator")
