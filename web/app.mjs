@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs?v=serial2';
-import { RadioSession } from './protocol/radio.mjs?v=panel1';
-import { attachSimulator } from './sim/panel.mjs?v=ptt1';
-import { Handset } from './protocol/panel.mjs?v=ptt1';
+import { RadioSession } from './protocol/radio.mjs?v=ptt2';
+import { attachSimulator } from './sim/panel.mjs?v=ptt2';
+import { Handset } from './protocol/panel.mjs?v=ptt2';
 
 const el = id => document.getElementById(id);
 const usb = el('usb'), ble = el('ble'), disconnect = el('disconnect'), simulation = el('tab-sim');
@@ -77,17 +77,18 @@ async function connect(mode) {
     status('正在识别手台…');
     const firmware = await session.identify();
     if (active !== current) return;
-    status('正在同步屏幕…');
+    status(wireless ? '蓝牙已握手，正在读取屏幕…' : '正在同步屏幕…');
     const handset = current.handset = new Handset(session, pixels => {
       if (active !== current) return;
       panel.display(pixels, handset);
       el('help').textContent = handset.canTalk
         ? '在主屏按住 PTT，用手台麦克风讲话，松开结束。请仅在获准的信道发射。'
         : '网页 PTT 需要新版工作台固件和配套资源。';
-      if (handset.notice) status(handset.notice, true);
+      if (!handset.canTalk) status('已连接 · 当前固件不支持网页 PTT，请更新工作台固件和资源。', true);
+      else if (handset.notice) status(handset.notice, true);
       else if (handset.pendingUp) status('正在松开 PTT…');
       else if (handset.held) status(handset.talking ? '发射中 · 请对手台麦克风讲话' : 'PTT 已按下，等待手台确认…');
-      else status(`已连接 · ${firmware} · ${wireless ? '蓝牙' : 'USB'}`);
+      else status(`已连接 · ${firmware} · ${wireless ? '蓝牙' : 'USB'}${handset.shortPages ? ' · 分段读屏' : ''}`);
     }, status);
     await handset.run();
   } catch (error) {

@@ -22,6 +22,9 @@ export class Handset {
     this.ready = false;
     this.closed = false;
     this.canTalk = false;
+    this.shortPages = false;
+    this.partial = null;
+    this.wireless = session.transport.kind === 'ble';
     this.held = false;
     this.pendingUp = false;
     this.sentDown = false;
@@ -45,7 +48,8 @@ export class Handset {
     } else {
       this.held = false;
       this.pendingUp = this.sentDown;
-      if (!this.sentDown) this.status('请按住 PTT 讲话。');
+      if (!this.talking) this.notice = '请按住 PTT，看到「发射中」再讲话。';
+      if (!this.sentDown) this.status(this.notice);
       else this.status('正在松开 PTT…');
     }
     this.wake?.();
@@ -74,34 +78,112 @@ export class Handset {
     this.queue.push({key, held});
   }
 
-  async read(page, stroke) {
+  async query(page, key, flag, replyMs) {
     const sequence = this.sequence = (this.sequence + 1) & 255;
     const data = new Uint8Array(8);
     new DataView(data.buffer).setUint32(0, this.session.sessionId, true);
-    const probe = !this.ready && page === DIRECTORY;
-    data.set([sequence, page, stroke?.key ?? NO_KEY, probe ? PROBE : Number(stroke?.held ?? false)], 4);
-    const query = optional => this.session.request(encodeMessage(PANEL, data), PANEL + 1,
-      bytes => bytes[0] === sequence && bytes[1] === page, {optional});
-    // A missed page is safe to fetch again. Never send a second keystroke.
-    let reply = await query(!stroke);
+    data.set([sequence, page, key, flag], 4);
+    const reply = await this.session.request(encodeMessage(PANEL, data), PANEL + 1,
+      bytes => bytes[0] === sequence && bytes[1] === page, {optional:true, replyMs});
     if (!reply) {
       this.session.parser.reset();
-      reply = await query(!this.ready && page === DIRECTORY);
+      return null;
     }
-    if (!reply) throw Error('手台未返回屏幕信息，请核对 8.01.53 工作台固件和配套 NOR 资源。');
     const body = reply.payload;
+    if (body[2] === 1) throw Error('手台会话已变更，请重新连接。');
+    return body;
+  }
+
+  async readPage(page, digest) {
+    // The complete page is fastest. If the BLE module cuts a reply short,
+    // fetch four independent 32-byte quarters. Legacy firmware returns
+    // the full page for those same read-only requests.
+    // A PTT refresh can preempt any quarter. Resume at the next one if
+    // the firmware's page digest still matches the one we started with.
+    if (this.partial?.page !== page || this.partial.digest !== digest)
+      this.partial = {page, digest, pixels: new Uint8Array(PAGE_SIZE), part: this.shortPages ? 0 : -1};
+    const pending = this.partial;
+    let tries = 0;
+    while (pending.part < 4) {
+      if (this.closed || this.pttDue) return null;
+      const part = pending.part;
+      const body = await this.query(page, NO_KEY, part < 0 ? 0 : 0x80 + part,
+        this.held ? 170 : this.wireless ? 650 : 450);
+      if (!body) {
+        if (this.held || this.pttDue) return null;
+        if (++tries >= 3) throw Error(`读屏第 ${page + 1} 页超时，请重新连接手台。`);
+        if (this.wireless && part < 0) pending.part = 0;
+        continue;
+      }
+      if (!body[2] && body[3] === 1 && body.length === 132) {
+        this.partial = null;
+        return body.subarray(4);
+      }
+      if (part < 0 || body[2] || body[3] !== 3 || body.length !== 36)
+        throw Error('手台屏幕数据长度或版本错误。');
+      this.shortPages = true;
+      pending.pixels.set(body.subarray(4), part * 32);
+      pending.part++;
+      tries = 0;
+    }
+    this.partial = null;
+    return pending.pixels;
+  }
+
+  async readDirectory(stroke) {
+    const probe = !this.ready;
+    const key = stroke?.key ?? NO_KEY;
+    const flag = probe ? PROBE : Number(stroke?.held ?? false);
+    let body;
+    // Retry only reads. Each request gets a fresh sequence to reject
+    // the late response to a timed-out operation.
+    const attempts = stroke ? 1 : probe && this.wireless ? 5 : 3;
+    for (let i = 0; i < attempts; ++i) {
+      if (this.closed) return null;
+      if (i && this.pttDue) return null;
+      if (i && probe) this.status(`已握手，正在重读屏幕摘要（${i + 1}/${attempts}）…`);
+      body = await this.query(DIRECTORY, key, flag,
+        this.held || this.pendingUp ? 280 : probe ? 950 : stroke ? 1200 : 500);
+      if (body) break;
+      if (this.held || this.pendingUp) break;
+    }
+    if (!body) {
+      if (key === PTT) {
+        // Never send another DOWN, even if only the acknowledgement
+        // was lost. A best-effort UP precedes any further LCD reads.
+        this.held = this.talking = false;
+        this.sentDown = this.pendingUp = flag !== UP;
+        this.notice = 'PTT 回执超时，已停止续按，请松开按键。';
+        this.draw(this.pixels);
+        return null;
+      }
+      if (this.pttDue || this.held) return null;
+      if (stroke) throw Error('按键未收到回执，请核对手台状态再连接。');
+      if (probe && this.wireless) {
+        const token = new Uint8Array(4);
+        new DataView(token.buffer).setUint32(0, this.session.sessionId, true);
+        const frequency = await this.session.request(encodeMessage(0x07da, token), 0x07db,
+          bytes => bytes.length === 8, {optional:true});
+        throw Error(frequency ? '蓝牙已读到频率，屏幕摘要无回复。请更新工作台固件和配套资源。'
+          : '蓝牙已握手，读屏和频率均无回复。请断开其他蓝牙应用，核对工作台固件和资源后重连。');
+      }
+      throw Error('未收到屏幕摘要，请检查工作台固件和配套资源后重连。');
+    }
     if (probe) this.canTalk = body[3] === 2;
-    const version = stroke?.key === PTT || (probe && this.canTalk) ? 2 : 1;
-    if (body[3] !== version || body[2] === 1) throw Error('手台会话已变更，请重新连接。');
-    if (body.length !== 4 + (page === DIRECTORY ? 16 : PAGE_SIZE)) throw Error('手台屏幕数据长度错误');
+    const version = key === PTT || (probe && this.canTalk) ? 2 : 1;
+    if (body[3] !== version || body.length !== 20) throw Error('手台屏幕摘要版本或长度错误。');
     if (stroke?.key === PTT) {
       if (stroke.held === UP) {
         this.pendingUp = this.sentDown = this.talking = false;
         this.nextKey = performance.now() + 100;
-      } else if (body[2] === 2) {
+      } else if ([2, 4, 5, 6].includes(body[2])) {
         this.held = this.talking = false;
         this.pendingUp = this.sentDown;
-        this.notice = 'PTT 未执行，请回到主屏，结束临时调频或接收音频后再试。';
+        this.notice = ({
+          4: '手台收到 PTT，原厂未进入发射。请检查信道和电池状态。',
+          5: 'PTT 未执行，请先结束临时调频、短波或接收音频。',
+          6: 'PTT 续按超时，已停止发射。请松开再按。',
+        })[body[2]] ?? 'PTT 未执行，请回到主屏，松开其他按键后再试。';
       } else if (body[2] === 3) {
         this.talking = this.held;
       } else if (body[2] === 0) {
@@ -126,7 +208,7 @@ export class Handset {
     if (this.session.locked) throw Error('手台启用了写频密码，请先在机身核对设置。');
     if (this.session.transport.kind === 'serial' && this.session.installerVersion !== 15)
       throw Error('请安装 8.01.53 工作台固件并补装配套资源。');
-    const wireless = this.session.transport.kind === 'ble';
+    if (this.wireless) await this.pause(150);
     while (!this.closed) {
       if (document.hidden) {
         this.queue.length = 0;
@@ -145,23 +227,27 @@ export class Handset {
       } else if (!this.held && performance.now() >= this.nextKey) {
         stroke = this.queue.shift();
       }
-      const table = await this.read(DIRECTORY, stroke);
+      const table = await this.readDirectory(stroke);
+      if (!table) continue;
       if (this.closed) return;
       if (stroke && stroke.key !== PTT) this.nextKey = performance.now() + (stroke.held ? 1450 : 140);
       const checks = new DataView(table.buffer, table.byteOffset, table.byteLength);
+      if (stroke?.key === PTT) this.draw(this.pixels);
       let changed = false;
       for (let page = 0; page < DIRECTORY; page++) {
-        if (this.hashes[page] === checks.getUint16(2 * page, true)) continue;
+        const digest = checks.getUint16(2 * page, true);
+        if (this.hashes[page] === digest) continue;
         if (this.pttDue || (this.ready && this.queue.length && performance.now() >= this.nextKey)) break;
-        const bytes = await this.read(page);
+        const bytes = await this.readPage(page, digest);
+        if (!bytes) break;
         if (this.closed) return;
         this.pixels.set(bytes, PAGE_SIZE * page);
         this.hashes[page] = crc16X25(bytes);
         changed = true;
       }
       this.ready = true;
-      if (changed || stroke?.key === PTT || (stroke && !this.queue.length && !this.busy)) this.draw(this.pixels);
-      if (!this.pttDue) await this.pause(this.queue.length ? 15 : wireless ? 45 : 65);
+      if (changed || (stroke && stroke.key !== PTT && !this.queue.length && !this.busy)) this.draw(this.pixels);
+      if (!this.pttDue) await this.pause(this.queue.length ? 15 : this.wireless ? 55 : 65);
     }
   }
 

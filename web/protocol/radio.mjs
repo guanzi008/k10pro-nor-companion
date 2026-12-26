@@ -130,11 +130,11 @@ export class RadioSession {
     return this.run(() => this.exchange(body, command, match, options));
   }
 
-  async exchange(body, command, match = () => true, { optional = false } = {}) {
+  async exchange(body, command, match = () => true, { optional = false, replyMs = 1200 } = {}) {
     if (this.closed) throw new Error('手台已断开');
     const frame = encodeFrame(body, this.profile);
     this.lastFrameError = null;
-    let timer;
+    let timer, probeTimer;
     const limit = new Promise((_, reject) => {
       const label = command === COMMAND.HELLO_REPLY ? '固件握手'
         : command === APP_REPLY ? 'NOR 固件识别'
@@ -151,7 +151,9 @@ export class RadioSession {
       if (optional) {
         // Probing an older firmware may produce no reply. Finish writing
         // before allowing a second transaction on the same connection.
-        const probe = sent.then(() => new Promise(resolve => setTimeout(resolve, 1200, null)));
+        const probe = sent.then(() => new Promise(resolve => {
+          probeTimer = setTimeout(resolve, replyMs, null);
+        }));
         sentReply = Promise.race([reply, probe]);
       }
       return (await Promise.race([Promise.all([sent, sentReply]), limit]))[1];
@@ -163,6 +165,7 @@ export class RadioSession {
       throw error;
     } finally {
       clearTimeout(timer);
+      clearTimeout(probeTimer);
       this.pending = null;
     }
   }
@@ -185,6 +188,9 @@ export class RadioSession {
     // A freshly connected module can acknowledge FFF2 before it forwards
     // the first HELLO. Reuse the same session and never replay a write.
     if (this.transport.kind === 'ble') {
+      // Match the Android client. CCCD completion can precede the module's
+      // link notification to the MCU.
+      await new Promise(resolve => setTimeout(resolve, 120));
       for (let attempt = 0; attempt < 2 && !response; attempt++) {
         response = await this.request(hello, COMMAND.HELLO_REPLY, undefined, {optional: true});
         if (!response) this.parser.reset();
