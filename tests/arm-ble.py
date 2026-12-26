@@ -195,8 +195,25 @@ if "--serial" not in sys.argv:
 
 for line in sys.stdin:
     item = line.strip()
-    if item == "ptt-started":
-        board.wait(8)
+    if item == "rx-open":
+        board.loop(irq=4)
+        board.wait(25)
+        assert board.get(0x2000019a) == 4 and board.get(RF_AUDIO) == 1
+        reply = drain()
+    elif item == "wake":
+        board.put(0x200000b8, 1)
+        reply = drain()
+    elif item in ("battery-low", "battery-normal"):
+        adc = 1600 if item == "battery-low" else 2100
+        board.put_u32(0x40012450, adc)
+        board.uc.mem_write(0x200001c2, struct.pack("<4H", *([adc] * 4)))
+        board.run(0x080056b0, registers=((UC_ARM_REG_R0,0),(UC_ARM_REG_R1,0)), max_instructions=300000)
+        board.wait(120)
+        reply = drain()
+    elif item.startswith("ticks "):
+        board.wait(int(item.split()[1]))
+        reply = drain()
+    elif item == "ptt-started":
         assert board.get(0x2000019a) == 1 and board.radio[0x33] & 32, "radio not in TX"
         reply = drain()
     elif item in ("ptt-released", "ptt-expired"):

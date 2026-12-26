@@ -14,6 +14,7 @@ const { chromium } = process.env.K10_PLAYWRIGHT
   ? await import(pathToFileURL(process.env.K10_PLAYWRIGHT))
   : await import('playwright');
 const serial = flags.includes('--serial');
+const impaired = !serial && flags.includes('--impaired');
 const root = resolve('web');
 const server = createServer(async (req, res) => {
   const pathname = new URL(req.url, 'http://localhost').pathname;
@@ -35,11 +36,16 @@ const browser = await chromium.launch({
   executablePath: process.env.K10_CHROMIUM,
   args: ['--no-sandbox'],
 });
-const page = await browser.newPage({ viewport: {width:390, height:844}, isMobile:true, hasTouch:true });
+const page = await browser.newPage(serial && variant === 'main'
+  ? {viewport: {width:1366, height:768}}
+  : {viewport: {width:390, height:844}, isMobile:true, hasTouch:true});
 const fixture = armBle(python, archive, variant, { install: flags.includes('--install'), panel: true, serial });
 const faults = [];
 let writes = 0, retired = false, dropWrite = 0;
 let dropHello = !serial, dropPage = !serial;
+let dropDirectories = impaired ? 2 : 0, fragments = 0, clock;
+let dropTail = false;
+let dropPTT = false, presses = 0;
 page.on('pageerror', error => faults.push(error.message));
 
 const play = (async () => {
@@ -51,6 +57,27 @@ const play = (async () => {
         dropHello = false;
         continue;
       }
+      if (chunk[0] === 0xab && chunk[1] === 0xcd) {
+        dropTail = false;
+        // The ARM model skips busy waits. Model the UART turnaround on
+        // the browser side, including a lost write acknowledgement.
+        if (!serial && chunk[4] === 0xd9) await new Promise(resolve => setTimeout(resolve, 30));
+        if (dropPTT && chunk[4] === 0xd9 && chunk[11] === 2) {
+          dropPTT = false;
+          dropTail = true;
+        }
+        if (chunk[4] === 0xd9 && chunk[9] === 8 && dropDirectories) {
+          --dropDirectories;
+          dropTail = true;
+        }
+        if (chunk[4] === 0xd9 && chunk[11] === 3) fragments++;
+        if (impaired && chunk[4] === 0xd9 && chunk[2] === 136) {
+          dropPage = false;
+          dropTail = true;
+          await page.evaluate(bytes => globalThis.queueRadio(bytes), [...chunk]);
+        }
+      }
+      if (dropTail) continue;
       if (dropPage && chunk[0] === 0xab && chunk[4] === 0xd9 && chunk[9] === 0) {
         dropPage = false;
         continue;
@@ -62,6 +89,8 @@ const play = (async () => {
 await page.exposeFunction('writeRadio', async data => {
   assert.ok(data.length <= (serial ? 64 : 20));
   writes++;
+  if (!serial && data.length === 20 && data[4] === 0xd8 && data[14] === 21 && data[15] === 0x51)
+    presses++;
   if (dropWrite && --dropWrite === 0) {
     await fixture.send('disconnect');
     throw Error('GATT link lost during a partial request');
@@ -114,6 +143,7 @@ await page.addInitScript(({withoutResponse, serial}) => {
 
 try {
   await fixture.ready;
+  if (impaired) await fixture.send('disconnect');
   await page.goto(publicUrl ?? `http://127.0.0.1:${server.address().port}/`);
   const image = () => page.locator('#lcd').evaluate(canvas => canvas.toDataURL());
   const waitForImage = previous => page.waitForFunction(old => {
@@ -131,6 +161,11 @@ try {
   }
   await page.click(button);
   await connected();
+  assert.equal(dropDirectories, 0);
+  if (impaired) {
+    assert.ok(fragments >= 32, 'received 8 LCD pages in quarters');
+    await fixture.send('reconnect');
+  }
   if (serial) {
     const state = await page.evaluate(() => serialTest);
     assert.deepEqual([state.choosers, state.opens, state.closes], [1, 3, 0]);
@@ -153,22 +188,30 @@ try {
   await capture('home');
   const ptt = key(18);
   const box = await ptt.boundingBox();
+  // Tick during the entire hold, independent of the test assertions.
+  // Each serial/UART request also advances one tick in the board fixture.
+  clock = setInterval(() => void fixture.send('ticks 2'), 24);
   const hold = async () => {
-    await page.mouse.move(box.x + 12, box.y + box.height/2);
+    await page.mouse.move(box.x + box.width/2, box.y + box.height/2);
     await page.mouse.down();
     await page.waitForFunction(() => document.querySelector('#sim-status').textContent.includes('PTT 已按下'));
-    await page.waitForTimeout(130);
-    await fixture.send('ptt-started');
     await page.waitForFunction(() => document.querySelector('#handset').dataset.transmitting === 'true',
       null, {timeout:3500});
     assert.match(await page.innerText('#sim-status'), /发射中/);
+    await page.waitForTimeout(impaired ? 2500 : 850);
+    await fixture.send('ptt-started');
+    assert.equal(await page.locator('#handset').getAttribute('data-transmitting'), 'true');
   };
+  const beforeTransmit = await image();
+  await fixture.send('rx-open');
   await hold();
+  assert.notEqual(await image(), beforeTransmit, 'PTT refreshes must not starve screen updates');
   await capture('ptt');
   await page.mouse.up();
   await connected();
   await fixture.send('ptt-released');
   await page.waitForTimeout(300);
+  await fixture.send('wake');
   await hold();
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
   await connected();
@@ -176,6 +219,27 @@ try {
   await fixture.send('ptt-released');
   await page.waitForTimeout(300);
   assert.equal(await page.locator('#handset').getAttribute('data-transmitting'), 'false');
+  if (impaired) {
+    const before = presses;
+    dropPTT = true;
+    await page.mouse.down();
+    await page.waitForFunction(() => document.querySelector('#sim-status').textContent.includes('PTT 回执超时'));
+    await page.waitForTimeout(700);
+    await page.mouse.up();
+    assert.equal(presses, before + 1);
+    await fixture.send('ptt-released');
+  }
+  if (serial) {
+    await fixture.send('battery-low');
+    await page.mouse.down();
+    await page.waitForFunction(() => document.querySelector('#sim-status').textContent.includes('原厂未进入发射'),
+      null, {timeout:3500});
+    await page.mouse.up();
+    await fixture.send('ptt-released');
+    await fixture.send('battery-normal');
+    await page.waitForTimeout(300);
+  }
+  clearInterval(clock);
   const home = await image();
   await fixture.send('local-menu');
   await waitForImage(home);
@@ -239,6 +303,7 @@ try {
   await fixture.send('wait-key');
   await waitForImage(list);
   await page.waitForTimeout(300);
+  clock = setInterval(() => void fixture.send('ticks 2'), 24);
   await hold();
   await page.evaluate(() => document.querySelector('#tab-sim').click());
   await fixture.send('ptt-expired');
@@ -247,11 +312,13 @@ try {
   assert.ok(await key(18).isEnabled());
   assert.ok(writes > 15);
   assert.deepEqual(faults, []);
-  console.log(variant, serial ? 'USB' : 'BLE', 'simulator, real ARM TX/RX, PTT release, blur, loss, live LCD, menu, long 8 and reconnect OK');
+  console.log(variant, serial ? 'USB, TX inhibit' : impaired ? 'BLE delayed link, two lost probes, short pages, lost PTT ACK' : 'BLE',
+    'ARM simulator, RX and wake to TX, release, blur, loss, live LCD, menu, long 8 and reconnect OK');
 } catch (error) {
   console.error(await page.locator('#sim-status').innerText(), faults);
   throw error;
 } finally {
+  clearInterval(clock);
   retired = true;
   await fixture.close();
   await play;
