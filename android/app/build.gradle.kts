@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.guanzi008.k10companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = propVersionCode ?: 8
-        versionName = propVersionName ?: "0.3.3"
+        versionCode = propVersionCode ?: 9
+        versionName = propVersionName ?: "0.3.4"
 
         vectorDrawables {
             useSupportLibrary = true

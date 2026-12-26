@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
@@ -649,27 +650,48 @@ class K10BleManager(private val context: Context) {
         if (!_state.value.isConnected || writeChar == null) {
             throw IllegalStateException("Not connected to UV-K10 Pro")
         }
+        val connection = checkNotNull(gatt)
+        val hello = expectReply == K10Protocol.REP_HANDSHAKE
+        val initialStatus = expectReply == Stock53.CMD_STATUS + 1 && !workbenchReady
+        // Only repeat a HELLO with the same session ID or the first read-only
+        // status request. A lost write acknowledgement is ambiguous.
+        val attempts = when {
+            hello -> 3
+            initialStatus -> 2
+            else -> 1
+        }
         val deferred = CompletableDeferred<K10Protocol.DecodedFrame>()
-        pendingCmd = expectReply
         pendingDeferred = deferred
+        pendingCmd = expectReply
         try {
-            try {
-                writeRaw(frame)
-            } catch (e: TimeoutCancellationException) {
-                throw IllegalStateException("FFF2 写入未获蓝牙回执", e)
+            for (attempt in 1..attempts) {
+                check(connection === gatt) { "蓝牙已断开" }
+                val before = _rxBytes.value
+                try {
+                    writeRaw(frame)
+                } catch (e: TimeoutCancellationException) {
+                    throw IllegalStateException("FFF2 写入未获蓝牙回执", e)
+                }
+                val wait = if (attempt < attempts) 1400L else timeoutMs
+                val reply = if (attempts == 1) withTimeout(wait) { deferred.await() }
+                    else withTimeoutOrNull(wait) { deferred.await() }
+                if (reply != null) {
+                    delay(100)
+                    check(connection === gatt) { "蓝牙已断开" }
+                    return@withLock reply
+                }
+                val bytes = _rxBytes.value - before
+                val stage = if (hello) "固件握手" else "实时状态"
+                log("$stage $attempt/$attempts · FFF2 写入完成，FFF3 收到 ${bytes} B")
+                if (attempt < attempts) parser.reset()
             }
-            val reply = withTimeout(timeoutMs) { deferred.await() }
-            delay(100)
-            reply
-        } catch (e: Exception) {
+            if (hello) throw IllegalStateException("已尝试三次握手，未收到有效的 FFF3 回复")
+            throw IllegalStateException("手台未返回实时状态，请核对工作台固件和配套 NOR 资源")
+        } finally {
             if (pendingDeferred === deferred) {
                 pendingDeferred = null
                 pendingCmd = -1
             }
-            if (e is TimeoutCancellationException && expectReply == K10Protocol.REP_HANDSHAKE) {
-                throw IllegalStateException("FFF2 写入完成，FFF3 未收到有效的固件握手回复", e)
-            }
-            throw e
         }
     }
 
@@ -721,6 +743,7 @@ class K10BleManager(private val context: Context) {
         checkAccess()
         val rep = sendCommand(K10Protocol.packFrame(Stock53.CMD_STATUS), Stock53.CMD_STATUS + 1, 1900L)
         val status = checkNotNull(Stock53.liveStatus(rep.body)) { "工作台实时状态格式不符" }
+        if (!workbenchReady) log("工作台实时状态已同步 · A/B 收发频率、电量和信号")
         if (lastStockStatus?.reportMode != status.reportMode) reports.reset()
         lastStockStatus = status
         workbenchReady = true

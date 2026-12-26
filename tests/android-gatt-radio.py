@@ -30,7 +30,7 @@ class Android:
     def run(self, *args):
         return subprocess.check_output([*self.command, *args], timeout=30)
 
-    def find(self, label, timeout=20, *, prefix=False):
+    def find(self, label, timeout=20, *, prefix=False, contains=False):
         deadline = time.monotonic() + timeout
         while True:
             self.run("shell", "uiautomator", "dump", UI_DUMP)
@@ -38,7 +38,7 @@ class Android:
             labels = []
             for node in ui.iter("node"):
                 text = node.get("text") or node.get("content-desc")
-                if text and (text.startswith(label) if prefix else text == label):
+                if text and ((contains and label in text) or (text.startswith(label) if prefix else text == label)):
                     return node
                 if text:
                     labels.append(text)
@@ -58,19 +58,15 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.tap("BLE")
         # Scan for this variant if the app has not already reconnected to it.
         identity = f"8.01.53 · ATT MTU {mtu} · {mtu - 3} B"
-        failed = "固件握手失败 · FFF2 写入完成，FFF3 未收到有效的固件握手回复"
-        expected = failed if missing_hello else identity
         try:
-            android.find(expected, timeout=4)
+            android.find(identity, timeout=8)
         except AssertionError:
             android.tap("Scan")
             android.tap(address)
-        if missing_hello:
-            android.find(failed)
-            android.tap("Reconnect")
         android.find(identity)
+        android.find("工作台实时状态已同步", timeout=15, contains=True)
         if missing_hello:
-            print(f"{variant}: FFF2 accepted, missing FFF3 reply released GATT and allowed reconnect", flush=True)
+            print(f"{variant}: lost FFF3 HELLO recovered without a manual reconnect", flush=True)
         mode = "write without response" if write_without_response else "write with response"
         print(f"{variant}: Android GATT handshake at MTU {mtu}, {mode}", flush=True)
         android.tap("Done & Return")
@@ -107,7 +103,7 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.run("shell", "am", "force-stop", PACKAGE)
 
 
-async def serve(radio, board, incoming, notify, payload, missing_hello):
+async def serve(radio, board, incoming, notify, payload, missing_hello, missing_status):
     while True:
         request, link = await incoming.get()
         board.stdin.write((request + "\n").encode())
@@ -116,7 +112,12 @@ async def serve(radio, board, incoming, notify, payload, missing_hello):
         if not reply:
             raise RuntimeError("ARM fixture stopped during BLE communication")
         if reply.startswith(b"abcd3800bd02") and missing_hello:
+            print("Dropping first HELLO response", flush=True)
             missing_hello = False
+            continue
+        if reply.startswith(b"abcd6400b107") and missing_status:
+            print("Dropping first real-time status response", flush=True)
+            missing_status = False
             continue
         if reply != b"-" and link is not None:
             data = bytes.fromhex(reply.decode())
@@ -163,7 +164,8 @@ async def run(args):
                 (AdvertisingData.COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS, b"\x12\xff"),
                 (AdvertisingData.COMPLETE_LOCAL_NAME, name.encode()),
             ])))
-            bridge = asyncio.create_task(serve(radio, board, incoming, notify, payload, args.drop_first_hello))
+            bridge = asyncio.create_task(serve(radio, board, incoming, notify, payload, args.drop_first_hello,
+                                               args.drop_first_status))
             test = asyncio.create_task(asyncio.to_thread(
                 exercise, android, args.apk, address, args.variant, args.mtu,
                 args.without_response, args.drop_first_hello))
@@ -190,6 +192,7 @@ if __name__ == "__main__":
     parser.add_argument("--mtu", type=int, choices=(23, 247), default=247)
     parser.add_argument("--without-response", action="store_true")
     parser.add_argument("--drop-first-hello", action="store_true")
+    parser.add_argument("--drop-first-status", action="store_true")
     options = parser.parse_args()
     if not re.fullmatch(r"emulator-\d+", options.serial):
         parser.error("--serial must identify the Android test emulator")

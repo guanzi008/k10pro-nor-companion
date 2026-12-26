@@ -406,8 +406,6 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         try {
             applyLiveStatus(ble.readLiveStatus())
             _liveReady.value = true
-        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-            _statusBanner.value = "已连接 8.01.53。实时调频和接收音频需要工作台固件及 NOR 资源"
         } catch (e: Exception) {
             _statusBanner.value = "读取工作台状态失败 · ${e.message}"
         }
