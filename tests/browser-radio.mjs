@@ -15,14 +15,18 @@ const { chromium } = process.env.K10_PLAYWRIGHT
   : await import('playwright');
 const serial = flags.includes('--serial');
 const impaired = !serial && flags.includes('--impaired');
-const root = resolve('web');
+const root = resolve(process.env.K10_SITE ?? 'web');
 const server = createServer(async (req, res) => {
   const pathname = new URL(req.url, 'http://localhost').pathname;
   const path = resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
   try {
     if (!path.startsWith(root + '/')) throw Error();
     const type = { '.mjs': 'text/javascript', '.css': 'text/css', '.html': 'text/html' }[path.slice(path.lastIndexOf('.'))];
-    const body = await readFile(path);
+    let body = await readFile(path);
+    if (flags.includes('--cached-entry') && pathname === '/') {
+      body = body.toString().replaceAll((await readFile(resolve(root, 'version.txt'), 'utf8')).trim(),
+        '0000000000000000');
+    }
     res.writeHead(200, type ? { 'Content-Type': type } : {});
     res.end(body);
   } catch {
@@ -159,8 +163,15 @@ try {
     await key(6).click({delay:180});
     await waitForImage(first);
   }
+  if (flags.includes('--cached-entry')) {
+    assert.equal(await page.locator('html').getAttribute('data-build'),
+      (await readFile(resolve(root, 'version.txt'), 'utf8')).trim());
+  }
   await page.click(button);
   await connected();
+  assert.match(await page.innerText('#sim-status'), /PTT 就绪/);
+  assert.match(await page.innerText('#help'), /按住左侧 PTT/);
+  assert.equal(await key(18).locator('.ptt-action').innerText(), '按住');
   assert.equal(dropDirectories, 0);
   if (impaired) {
     assert.ok(fragments >= 32, 'received 8 LCD pages in quarters');
@@ -191,24 +202,33 @@ try {
   // Tick during the entire hold, independent of the test assertions.
   // Each serial/UART request also advances one tick in the board fixture.
   clock = setInterval(() => void fixture.send('ticks 2'), 24);
-  const hold = async () => {
+  const touch = flags.includes('--touch') ? await page.context().newCDPSession(page) : null;
+  const touchPTT = type => touch.send('Input.dispatchTouchEvent', {type,
+    touchPoints: type === 'touchStart' ? [{x: box.x + box.width / 2, y: box.y + box.height / 2}] : []});
+  const hold = async (finger = false) => {
     await page.mouse.move(box.x + box.width/2, box.y + box.height/2);
-    await page.mouse.down();
+    if (finger) await touchPTT('touchStart');
+    else await page.mouse.down();
     await page.waitForFunction(() => document.querySelector('#sim-status').textContent.includes('PTT 已按下'));
     await page.waitForFunction(() => document.querySelector('#handset').dataset.transmitting === 'true',
       null, {timeout:3500});
     assert.match(await page.innerText('#sim-status'), /发射中/);
+    assert.equal(await ptt.locator('.ptt-action').innerText(), '发射');
+    assert.equal(await ptt.getAttribute('aria-pressed'), 'true');
     await page.waitForTimeout(impaired ? 2500 : 850);
     await fixture.send('ptt-started');
     assert.equal(await page.locator('#handset').getAttribute('data-transmitting'), 'true');
   };
   const beforeTransmit = await image();
   await fixture.send('rx-open');
-  await hold();
+  await hold(Boolean(touch));
   assert.notEqual(await image(), beforeTransmit, 'PTT refreshes must not starve screen updates');
   await capture('ptt');
-  await page.mouse.up();
+  if (touch) await touchPTT('touchEnd');
+  else await page.mouse.up();
   await connected();
+  assert.equal(await ptt.getAttribute('aria-pressed'), 'false');
+  assert.equal(await ptt.locator('.ptt-action').innerText(), '按住');
   await fixture.send('ptt-released');
   await page.waitForTimeout(300);
   await fixture.send('wake');
