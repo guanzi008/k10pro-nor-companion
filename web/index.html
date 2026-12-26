@@ -19,19 +19,19 @@
   <main id="sim">
     <div class="toolbar">
       <div class="switch" role="group" aria-label="工作模式">
-        <button type="button" id="tab-sim" aria-pressed="true">仿真</button>
-        <button type="button" id="usb" aria-pressed="false">USB 真机</button>
-        <button type="button" id="ble" aria-pressed="false">蓝牙真机</button>
+        <button type="button" id="tab-sim" aria-pressed="true" disabled>仿真</button>
+        <button type="button" id="usb" aria-pressed="false" disabled>USB 真机</button>
+        <button type="button" id="ble" aria-pressed="false" disabled>蓝牙真机</button>
       </div>
       <button type="button" id="disconnect" hidden>断开</button>
     </div>
-    <p id="sim-status" role="status">正在开机…</p>
+    <p id="sim-status" role="status">正在加载工作台…</p>
     <section class="radio-panel" aria-label="UV-K10 Pro 手台面板">
       <div class="handset" id="handset" data-display="off">
         <div class="radio-top">
           <span class="radio-antenna" aria-hidden="true"></span>
           <span class="radio-cap" aria-hidden="true"></span>
-          <button class="power-knob" id="sim-power" type="button" aria-label="电源旋钮" aria-pressed="false" title="电源旋钮"></button>
+          <button class="power-knob" id="sim-power" type="button" aria-label="电源旋钮" aria-pressed="false" title="电源旋钮" disabled></button>
         </div>
         <div class="radio-shell">
           <div class="radio-metal">
@@ -62,7 +62,7 @@
         <label for="nor">4 MiB NOR 镜像（可选）</label>
         <input id="nor" type="file" accept=".nor,.raw,.bin,application/octet-stream">
       </div>
-      <button id="sim-run" type="button">开机</button>
+      <button id="sim-run" type="button" disabled>开机</button>
       <button id="sim-stop" type="button" disabled>关机</button>
     </details>
   </main>

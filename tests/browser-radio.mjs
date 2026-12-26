@@ -27,6 +27,8 @@ const server = createServer(async (req, res) => {
       body = body.toString().replaceAll((await readFile(resolve(root, 'version.txt'), 'utf8')).trim(),
         '0000000000000000');
     }
+    if (flags.includes('--slow-start') && pathname.endsWith('/app.mjs'))
+      await new Promise(resolve => setTimeout(resolve, 900));
     res.writeHead(200, type ? { 'Content-Type': type } : {});
     res.end(body);
   } catch {
@@ -156,18 +158,20 @@ try {
   const key = bit => page.locator('[data-key="' + bit + '"]');
   const button = serial ? '#usb' : '#ble';
   const connected = () => page.waitForFunction(() => document.getElementById('sim-status').textContent.startsWith('已连接'));
-  if (!publicUrl) {
+  if (flags.includes('--slow-start')) {
+    assert.ok(await page.locator(button).isDisabled(), 'cannot click until the handlers have loaded');
+  } else if (!publicUrl) {
     await page.waitForFunction(() => document.getElementById('sim-status').textContent.includes('仿真运行中'));
     assert.ok(await key(18).isEnabled());
     const first = await image();
     await key(6).click({delay:180});
     await waitForImage(first);
   }
+  await page.click(button);
   if (flags.includes('--cached-entry')) {
     assert.equal(await page.locator('html').getAttribute('data-build'),
       (await readFile(resolve(root, 'version.txt'), 'utf8')).trim());
   }
-  await page.click(button);
   await connected();
   assert.match(await page.innerText('#sim-status'), /PTT 就绪/);
   assert.match(await page.innerText('#help'), /按住左侧 PTT/);
