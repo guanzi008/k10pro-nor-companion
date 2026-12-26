@@ -43,7 +43,7 @@ class WorkbenchRadio(Radio):
         pass
 
 
-board_class = WorkbenchRadio if install else Radio
+board_class = WorkbenchRadio if install or "--serial" in sys.argv else Radio
 board = board_class(variant, fixture(assets=not install and "--legacy" not in sys.argv))
 board.put(SI_PRESENT, 1)
 board.loop()
@@ -117,6 +117,12 @@ for pc, hook in ((SI_TX, si_send), (SI_RX, si_receive), (0x0801D890, board.delay
 # Model the RTC synchronization flag instead of skipping either RTC routine.
 board.put_u32(0x40002804, 1 << 5)
 
+if "--panel" in sys.argv:
+    board.run(0x08015890, max_instructions=550000)
+    board.run(0x0801734c, max_instructions=550000)
+    if "--serial" in sys.argv:
+        port = attach_usb(sys.argv[1], board)
+
 if install:
     print("# ready", flush=True)
 
@@ -144,17 +150,32 @@ def drain():
 
 
 def link_state(connected):
-    board.put(0x20000162, 3 if connected else 2)
     if not connected:
         cursor = (200-board.u32(BLE_DMA))%200
         board.uc.mem_write(BLE_TAIL, struct.pack("<H", cursor))
+    # Pass the module's link event through the stock UART dispatcher.
+    assert board.request(0x0323, bytes([int(connected), 0, 0, 0])) == []
+    assert board.get(0x20000162) == (3 if connected else 2)
     board.direct_tick()
     return drain()
 
 
+if "--serial" not in sys.argv:
+    link_state(False)
+    link_state(True)
+
 for line in sys.stdin:
     item = line.strip()
-    if item == "audio":
+    if item == "wait-key":
+        board.wait(15)
+        reply = drain()
+    elif item == "wait-long":
+        board.wait(145)
+        reply = drain()
+    elif item == "local-menu":
+        board.key(17)
+        reply = drain()
+    elif item == "audio":
         reply = audio_blocks()
     elif item == "settle":
         board.wait(155)
@@ -163,6 +184,8 @@ for line in sys.stdin:
         reply = link_state(False)
     elif item == "reconnect":
         reply = link_state(True)
+    elif "--serial" in sys.argv:
+        reply = port.transfer(bytes.fromhex(item)) or b""
     else:
         # Feed the UART DMA ring just as a forwarding BLE module would do.
         # Keep the firmware's own CRC and packet length untouched on return.

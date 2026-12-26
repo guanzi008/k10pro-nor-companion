@@ -8,11 +8,11 @@ import { RadioSession } from '../web/protocol/radio.mjs';
 import { ByteQueue, DEFAULT_K8_BLE_PROFILE } from '../web/protocol/transports.mjs';
 import { decodeAudio, RadioAudio } from '../web/core/audio.mjs';
 
-export function armBle(python, archive, variant, { legacy = false, install = false, mtu = 20 } = {}) {
+export function armBle(python, archive, variant, { legacy = false, install = false, mtu = 20, panel = false, serial = false } = {}) {
   const queue = new ByteQueue();
   const fixture = fileURLToPath(new URL('./arm-ble.py', import.meta.url));
   const child = spawn(python, [fixture, archive, variant, ...(legacy ? ['--legacy'] : []),
-    ...(install ? ['--install'] : [])],
+    ...(install ? ['--install'] : []), ...(panel ? ['--panel'] : []), ...(serial ? ['--serial'] : [])],
     {stdio: ['pipe', 'pipe', 'inherit']});
   const exited = once(child, 'exit');
   const lines = createInterface({input: child.stdout});
