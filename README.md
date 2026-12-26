@@ -4,7 +4,7 @@
 
 网页只有一台 UV-K10 Pro。打开时自动进入仿真，选择 **USB 真机** 或 **蓝牙真机** 后，屏幕显示手台返回的 128 × 64 点阵，键盘操作交给手台处理。
 
-Android 版沿用 K10 BLE Plus v1.3.6 的原生界面。底栏从左到右是地图、卫星、电台、频道和设置。使用电台页的 **连接** 扫描手台。支持读写已存信道、实时 A/B、临时调频、Si4732、接收音频和原厂 APRS、KISS、GPS/NMEA 上报。 [f0c 上游版本](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)
+Android 版沿用 K10 BLE Plus v1.3.6 的原生界面。底栏从左到右是地图、卫星、电台、频道和设置。使用电台页的 **连接** 选择蓝牙或 USB。支持读写已存信道、实时 A/B、临时调频、Si4732、接收音频和原厂 APRS、KISS、GPS/NMEA 上报。 [f0c 上游版本](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)
 
 安装配套固件时，在插件中心选择「8.01.53 工作台标准版」或「8.01.53 工作台数字直输版」。刷好后正常开机，点「连接手台」补装 NOR 资源。 [配套固件安装页](https://k10.mm.md/?edition=workbench#firmware)
 
@@ -13,8 +13,16 @@ Android 版沿用 K10 BLE Plus v1.3.6 的原生界面。底栏从左到右是地
 1. 升级时请覆盖安装新版工作台固件，再正常开机补装资源。插件中心显示资源就绪后，点 **断开并打开工作台**，网页会先释放串口。
 2. 用桌面 Chrome 或 Edge 打开工作台。点 **USB 真机** 选择串口，或打开机身蓝牙，点 **蓝牙真机** 选择设备。使用蓝牙时，先断开占用手台的其他应用。
 3. 收到首屏后可点按、长按机身按键，也可用电脑键盘。长按 8 后松开可打开应用列表，按 MENU 启动，EXIT 返回。回到主屏，按住网页左侧 **PTT**，看到「发射中」后对着手台麦克风讲话，松开结束。页面失焦会松键，断线后手台会自动释放远程 PTT。电源键只能在机身操作。点 **断开** 结束连接，点 **仿真** 重新运行本地模拟器。
-4. Android 0.3.6 在电台页显示手台电量和电压。点 A 或 B 的频率行切换主侧，手台确认后高亮。需要查看完整设置时，在设置页手动读取。App 会在没有收到有效回复时重复握手，最多尝试三次。首次读取实时状态最多尝试两次。信道写入不会自动重发。
+4. Android 0.3.7 在电台页显示手台电量和电压。点 A 或 B 的频率行切换主侧，手台确认后高亮。需要查看完整设置时，在设置页手动读取。App 会在没有收到有效回复时重复握手，最多尝试三次。首次读取实时状态最多尝试两次。信道写入不会自动重发。
 5. 如果没有收到完整状态，电台页会单独读取两侧实时频率。若仅能读到上次保存的信道或 VFO，会标注 **已保存频率**。点刷新可重新请求实时数据，收到完整状态后自动恢复调频。
+
+### Android 通过 USB 连接
+
+手机需支持 USB 主机模式。手台正常开机回到主屏，用 OTG 数据线连接手机。在 **电台 → 连接 → USB 连接** 中允许应用访问手台。已经连上蓝牙时可在 **管理** 中点 **切换到 USB**。返回蓝牙时先断开 USB，再点 **重新连接** 或扫描手台。
+
+USB 可查看实时 A/B 频率、切换主侧、查看电压和信号、同步时间、读写信道与设置。USB 上电压由手台 ADC 和本机校准表计算。写完信道后在机身切换信道载入。请使用 8.01.53 工作台固件和匹配的 NOR 资源。临时调频、短波、音频和实时 APRS 上报仍使用蓝牙。
+
+开启自动重连后，如果蓝牙写入长时间没有回调，App 会关闭旧连接、重新握手并恢复监听。已提交的写频指令不会自动重发。写频过程中断开时请重新读取手台核对。
 
 ## 音频和卫星
 
@@ -67,3 +75,5 @@ open ios/K10ProCompanion.xcodeproj
 - `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录> --install` 运行相同的固件安装联测，用网页协议读写。 `node tests/browser-radio.mjs <仿真 Python> <归档目录> mainDirect --install` 进一步使用 Chromium 界面和模拟的 GATT 设备。加 `--serial` 改用模拟 USB 端点，检查接收中按下 PTT、原厂禁发和松开。蓝牙模式加 `--impaired` 可延后连接事件，丢弃两次屏幕摘要、截断整页回包并丢弃一次 PTT 回执。测试覆盖控制层和固件指令，实际蓝牙模块与手机射频链路需要真机验证。
 - Android 整机仿真使用英文界面的 Android Emulator。启动时加 `-netsim-args "--hci-port=22378 --no-test-beacons"`，开启模拟器蓝牙，再用包含 Bumble 和 Unicorn 的 Python 运行 `tests/android-gatt-radio.py <APK> <归档目录> main --serial emulator-5568`。默认 ATT MTU 247，`--mtu 23` 覆盖低容量链路，`--without-response` 模拟只支持无响应写入的 FFF2。数字直输版使用 `mainDirect`。加 `--audio` 可检查电压、切换主侧和 12 秒音频播放。用 `--drop-first-hello --drop-status 2` 先后丢掉首次握手和两次状态回复，核对电台页 A/B 频率、信道读写和手动重连。`--compact-only` 持续丢弃完整状态回复，`--saved-only` 还会丢弃频率短回复。
 - `android/LICENSE` 和 `android/NOTICE` 保留 [f0c Android 源码](https://github.com/f0c/uv-k10-pro-firmware-custom/tree/44b53225f185380c2588606f801d3cbfa36adc77/android) 的许可和归属。Farad WASM 对应源码固定在 [fork 提交](https://github.com/guanzi008/farad/tree/e9c6f9e0b274efe32be2eb2dda9ad8707a10346a)。
+
+在 Android 模拟器测试中，`--stall-write` 延迟第一次实时状态写入回执，`--audio --stall-audio-poll` 延迟开启音频后的状态回执。两项都要求开启自动重连，使用有响应写入。USB 测试 `RadioTransportTest` 使用相同的本地 ARM 环境变量，覆盖两种键盘版、分包、地址核对和短写中止。
