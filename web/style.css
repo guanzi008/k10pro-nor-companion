@@ -294,3 +294,12 @@ select { border: 1px solid #b1bebb; border-radius: 7px; padding: 8px; background
   .handset .radio-key { min-height: 38px; }
   .radio-model { margin-top: 2%; }
 }
+
+.handset[data-transmitting="true"] .radio-led {
+  background: #ff5147;
+  box-shadow: 0 0 7px #ff5344;
+}
+.handset[data-transmitting="true"] .side-keys .radio-key[data-key="18"] {
+  background: #b02f25;
+  border-color: #ff6d58;
+}

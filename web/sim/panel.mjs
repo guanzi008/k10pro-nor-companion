@@ -46,7 +46,7 @@ export function attachSimulator(el, showStatus) {
   }
 
   function send(key, input, down, cancelled = false) {
-    if (!running || (remote && key === 18)) return;
+    if (!running || (remote && key === 18 && !remote.canTalk)) return;
     const pressed = held.get(key) ?? new Set();
     const wasDown = pressed.size > 0;
     if (down) pressed.add(input);
@@ -57,6 +57,10 @@ export function attachSimulator(el, showStatus) {
     if (wasDown === isDown) return;
     keys.get(key).classList.toggle('is-held', isDown);
     if (remote) {
+      if (key === 18) {
+        remote.ptt(isDown);
+        return;
+      }
       if (isDown) starts.set(key, performance.now());
       else {
         if (!cancelled) remote.press(key, performance.now() - starts.get(key) >= 900);
@@ -81,7 +85,7 @@ export function attachSimulator(el, showStatus) {
     power.disabled = Boolean(remote) || (!active && run.disabled) || el('options').hidden;
     power.setAttribute('aria-pressed', String(active));
     choice.disabled = file.disabled = nor.disabled = active;
-    for (const [key, button] of keys) button.disabled = !running || Boolean(remote && key === 18);
+    for (const [key, button] of keys) button.disabled = !running || Boolean(remote && key === 18 && !remote.canTalk);
   }
 
   function addKeys(container, definitions) {
@@ -92,6 +96,7 @@ export function attachSimulator(el, showStatus) {
       button.dataset.key = String(key);
       button.setAttribute('aria-label', BUTTON_TEXT.get(key) ?? label);
       button.title = button.getAttribute('aria-label');
+      if (key === 18) button.addEventListener('contextmenu', event => event.preventDefault());
       const legend = document.createElement('span');
       legend.className = 'key-legend';
       legend.textContent = label;
@@ -112,7 +117,7 @@ export function attachSimulator(el, showStatus) {
         button.append(caption);
       }
       button.addEventListener('pointerdown', event => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || (key === 18 && !event.isPrimary)) return;
         button.setPointerCapture(event.pointerId);
         send(key, event.pointerId, true);
       });
@@ -123,6 +128,7 @@ export function attachSimulator(el, showStatus) {
         button.addEventListener(type, event => {
           if (event.key !== ' ' && event.key !== 'Enter') return;
           event.preventDefault();
+          if (key === 18 && event.repeat) return;
           send(key, `focus:${event.code}`, type === 'keydown');
         });
       }
@@ -132,7 +138,8 @@ export function attachSimulator(el, showStatus) {
         }
       });
       keys.set(key, button);
-      keyboard.set(shortcut, key);
+      // F5 is the browser reload shortcut. Never transmit on page refresh.
+      if (key !== 18) keyboard.set(shortcut, key);
       container.append(button);
     }
   }
@@ -163,6 +170,7 @@ export function attachSimulator(el, showStatus) {
 
   function halt(message, error = false) {
     release();
+    handset.dataset.transmitting = 'false';
     worker?.terminate();
     worker = null;
     remote = null;
@@ -235,6 +243,7 @@ export function attachSimulator(el, showStatus) {
       running = true;
       controls();
     }
+    el('handset').dataset.transmitting = String(handset.talking && handset.held);
     draw(frame, true);
   }
   return { release, display, halt, boot, controls, simulating: () => Boolean(worker) };
