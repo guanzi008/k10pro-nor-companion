@@ -10,7 +10,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "firmware"))
-from test_companion import (BLE_DMA, BLE_RING, BLE_TAIL, DMA_BUFFER, DMA_COUNT, OUT, PA6, RF_AUDIO,
+from test_companion import (BLE_DMA, BLE_RING, BLE_TAIL, DMA_BUFFER, DMA_COUNT, OUT, RF_AUDIO,
                             SI_PRESENT, SI_RX, SI_TX, Radio, fixture, fnv, r)
 from usb_cdc import attach_usb
 
@@ -47,6 +47,12 @@ board_class = WorkbenchRadio if install or "--serial" in sys.argv else Radio
 board = board_class(variant, fixture(assets=not install and "--legacy" not in sys.argv))
 board.put(SI_PRESENT, 1)
 board.loop()
+# Simulate the stock six-threshold gauge and four-sample battery average.
+board.nor[0x20118:0x20124] = struct.pack("<6H", 1800, 1900, 2000, 2100, 2200, 2300)
+board.run(0x0800eee0, max_instructions=300000)
+board.uc.mem_write(0x200001c2, struct.pack("<4H", *([2100]*4)))
+board.put_u32(0x40012450, 2100)
+board.run(0x080056b0, registers=((UC_ARM_REG_R0,0),(UC_ARM_REG_R1,0)), max_instructions=300000)
 board.nor[24:40] = "本地中继".encode("gb2312").ljust(16, b"\0")
 board.put(0x2000241f, 1)
 board.put(0x2000017c, 1)
@@ -118,13 +124,7 @@ for pc, hook in ((SI_TX, si_send), (SI_RX, si_receive), (0x0801D890, board.delay
 board.put_u32(0x40002804, 1 << 5)
 
 if "--panel" in sys.argv:
-    # Use simulated battery ADC input so the stock TX checks run normally.
-    board.put_u32(0x40012450, 2100)
-    board.run(0x0800eee0, max_instructions=300000)
-    board.uc.mem_write(0x200001c2, struct.pack('<4H', *([2100]*4)))
-    board.run(0x080056b0, registers=((UC_ARM_REG_R0,0),(UC_ARM_REG_R1,0)), max_instructions=300000)
     board.wait(120)
-    board.put(0x200000b3, 4)  # stock battery icon
     board.run(0x0801734c, max_instructions=550000)
     board.run(0x08015890, max_instructions=550000)  # redraw only lower seven pages
     if "--serial" in sys.argv:
@@ -134,20 +134,42 @@ if install:
     print("# ready", flush=True)
 
 
-def audio_blocks():
-    board.put(RF_AUDIO, 1)
-    board.gpio.registers["A"][20] |= PA6
-    board.direct_tick()
-    for block in range(12):
+def audio_open():
+    # Wait for the stock foreground task after configuration changes.
+    for _ in range(260):
+        if not any(board.get(0x20000000+i) for i in (0xb6,0x87,0xc4)): break
+        board.loop()
+    assert not any(board.get(0x20000000+i) for i in (0xb6,0x87,0xc4))
+    board.loop(irq=4)
+    for _ in range(25):
+        if board.data: break
+        board.loop()
+    assert board.get(0x2000019a) == 4 and board.get(RF_AUDIO) == 1
+    assert board.data.startswith(bytes.fromhex("abcd1000e207")), "missing squelch-open event"
+    return drain()
+
+
+def audio_frame():
+    for block in range(4):
         half = block % 2
         samples = [2048 + round(700 * math.sin(2 * math.pi * (96 * block + at) / 12)) for at in range(96)]
         board.uc.mem_write(DMA_BUFFER + half * 192, struct.pack("<96H", *samples))
         board.put_u32(DMA_COUNT, 96 if not half else 192)
         board.direct_tick()
-    board.put(RF_AUDIO, 0)
-    board.gpio.registers["A"][20] &= ~PA6
-    board.direct_tick()
+    data = drain()
+    assert len(data) == 177
+    return data
+
+
+def audio_close():
+    board.loop(irq=8)
     return drain()
+
+
+def audio_blocks():
+    data = audio_open() + b"".join(audio_frame() for _ in range(3)) + audio_close()
+    assert len(data) == 48 + 3 * 177
+    return data
 
 
 def drain():
@@ -188,9 +210,18 @@ for line in sys.stdin:
     elif item == "wait-long":
         board.wait(145)
         reply = drain()
+    elif item == "wait-side":
+        board.wait(25)
+        reply = drain()
     elif item == "local-menu":
         board.key(17)
         reply = drain()
+    elif item == "audio-open":
+        reply = audio_open()
+    elif item == "audio-next":
+        reply = audio_frame()
+    elif item == "audio-close":
+        reply = audio_close()
     elif item == "audio":
         reply = audio_blocks()
     elif item == "settle":

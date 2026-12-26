@@ -20,6 +20,7 @@ from bumble.transport import open_transport
 
 PACKAGE = "io.github.guanzi008.k10companion"
 ACTIVITY = f"{PACKAGE}/io.github.f0c.k10bleplus.MainActivity"
+AUDIO_FRAMES = 300
 UI_DUMP = "/data/local/tmp/k10-gatt.xml"
 
 
@@ -69,7 +70,56 @@ def check_display(android, saved=False, compact=False):
     print("A 435.00000 B 145.37500", "saved" if saved else "compact" if compact else "live", flush=True)
 
 
-def exercise(android, apk, address, variant, mtu, write_without_response, missing_hello, saved_only, compact_only):
+def check_side(android, side, frequency):
+    android.tap(side)
+    deadline = time.monotonic() + 14
+    while True:
+        android.run("shell","uiautomator","dump",UI_DUMP)
+        tree = ElementTree.fromstring(android.run("exec-out","cat",UI_DUMP))
+        if any(n.get("text")==frequency and n.get("class")=="android.widget.EditText" for n in tree.iter("node")):
+            print("Selected", side, frequency, flush=True)
+            return
+        if time.monotonic() > deadline:
+            raise AssertionError([(n.get('class'),n.get('text')) for n in tree.iter('node') if n.get('text')])
+
+
+def check_audio(android, start_stream):
+    def toggle(label, target):
+        android.run("shell","uiautomator","dump",UI_DUMP)
+        tree = ElementTree.fromstring(android.run("exec-out","cat",UI_DUMP))
+        def center(n):
+            x,y,r,b=map(int,re.findall(r"\d+",n.get("bounds")))
+            return (x+r)//2, (y+b)//2
+        node = next(n for n in tree.iter("node") if n.get("text")==label)
+        switch = min((n for n in tree.iter('node') if n.get('checkable')=='true'),
+                     key=lambda n:abs(center(n)[1]-center(node)[1]))
+        x,y = center(switch)
+        assert abs(y-center(node)[1]) < 105
+        if (switch.get("checked")=="true") != target:
+            android.run("shell","input","tap",str(x),str(y))
+    for _ in range(4):
+        try:
+            android.find("Receive Audio", timeout=1)
+            break
+        except AssertionError:
+            android.run("shell","input","swipe","525","1850","525","700","400")
+    toggle("Receive Audio", True)
+    android.find("Monitor on Phone Speaker", timeout=12)
+    toggle("Monitor on Phone Speaker", True)
+    start_stream()
+    counter = android.find(f"接收 {AUDIO_FRAMES} 帧", timeout=55, prefix=True).get("text")
+    assert "丢失 0 帧" in counter and "播放异常" not in counter and "监听" in counter, counter
+    print("Audio via Android AudioTrack", counter, flush=True)
+    android.find(f"监听 {AUDIO_FRAMES // 25} 秒", timeout=6, contains=True)
+    android.run("shell","input","swipe","525","650","525","1880","450")
+    android.find("7.60 V")
+    print("Gauge and A/B still displayed after stream", flush=True)
+    android.run("shell","input","swipe","525","1850","525","700","400")
+    toggle("Receive Audio", False)
+    android.find("Off", timeout=8)
+
+
+def exercise(android, apk, address, variant, mtu, write_without_response, missing_hello, saved_only, compact_only, audio):
     android.run("shell", "am", "force-stop", PACKAGE)
     android.run("install", "-r", "-g", str(apk))
     android.run("shell", "am", "start", "-W", "-n", ACTIVITY)
@@ -92,6 +142,13 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.tap("Done & Return")
         check_display(android, saved_only, compact_only)
         if saved_only or compact_only:
+            return
+        android.find("7.60 V")
+        print("Battery 7.60 V", flush=True)
+        check_side(android,"B","145.37500")
+        check_side(android,"A","435.00000")
+        if audio:
+            check_audio(android, audio)
             return
         android.tap("Channels")
         android.tap("64")
@@ -128,7 +185,8 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.run("shell", "am", "force-stop", PACKAGE)
 
 
-async def serve(radio, board, incoming, notify, payload, missing_hello, missing_status, saved_only):
+async def serve(radio, board, incoming, notify, payload, missing_hello, missing_status, saved_only, audio):
+    count = 0
     while True:
         request, link = await incoming.get()
         board.stdin.write((request + "\n").encode())
@@ -136,6 +194,10 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
         reply = (await board.stdout.readline()).strip()
         if not reply:
             raise RuntimeError("ARM fixture stopped during BLE communication")
+        if reply.startswith(b"abcd1800d907"):
+            board.stdin.write(b"wait-side\n")
+            await board.stdin.drain()
+            assert (await board.stdout.readline()).strip() == b"-"
         if reply.startswith(b"abcd3800bd02") and missing_hello:
             print("Dropping first HELLO response", flush=True)
             missing_hello = False
@@ -151,8 +213,25 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
                 continue
         if reply != b"-" and link is not None:
             data = bytes.fromhex(reply.decode())
-            for start in range(0, len(data), payload):
-                await radio.notify_subscriber(link, notify, data[start:start + payload])
+            offset = 0
+            while offset < len(data):
+                length = 8 + int.from_bytes(data[offset+2:offset+4],"little")
+                frame = data[offset:offset+length]
+                for start in range(0,len(frame),payload):
+                    await radio.notify_subscriber(link, notify, frame[start:start + payload])
+                offset += length
+            if request == "audio-open":
+                stream_start = asyncio.get_running_loop().time()
+                incoming.put_nowait(("audio-next", link))
+            elif request == "audio-next":
+                count += 1
+                # Keep serving control reads between frames. A full-frame
+                # delay every fourth notification models BLE jitter.
+                when = stream_start + 0.04 * count + (0.035 if count % 4 == 1 else 0)
+                op = "audio-close" if count == AUDIO_FRAMES else "audio-next"
+                asyncio.get_running_loop().call_at(when, incoming.put_nowait, (op, link))
+            elif request == "audio-close":
+                print("Delivered",count,"ARM frames over GATT",flush=True)
 
 
 async def run(args):
@@ -170,7 +249,14 @@ async def run(args):
             radio.gatt_server.max_mtu = args.mtu
             incoming = asyncio.Queue()
 
+            active = []
+            loop = asyncio.get_running_loop()
+
+            def start_stream():
+                loop.call_soon_threadsafe(incoming.put_nowait, ("audio-open",active[-1]))
+
             def connected(link):
+                active.append(link)
                 link.on(link.EVENT_DISCONNECTION, lambda _: incoming.put_nowait(("disconnect", None)))
                 incoming.put_nowait(("reconnect", None))
 
@@ -196,10 +282,10 @@ async def run(args):
             ])))
             bridge = asyncio.create_task(serve(radio, board, incoming, notify, payload, args.drop_first_hello,
                                                100 if args.saved_only or args.compact_only else args.drop_status,
-                                               args.saved_only))
+                                               args.saved_only, args.audio))
             test = asyncio.create_task(asyncio.to_thread(
                 exercise, android, args.apk, address, args.variant, args.mtu,
-                args.without_response, args.drop_first_hello, args.saved_only, args.compact_only))
+                args.without_response, args.drop_first_hello, args.saved_only, args.compact_only, start_stream if args.audio else None))
             try:
                 done, _ = await asyncio.wait((bridge, test), return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
@@ -228,6 +314,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--saved-only", action="store_true")
     mode.add_argument("--compact-only", action="store_true")
+    mode.add_argument("--audio", action="store_true")
     options = parser.parse_args()
     if not re.fullmatch(r"emulator-\d+", options.serial):
         parser.error("--serial must identify the Android test emulator")
