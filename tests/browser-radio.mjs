@@ -137,7 +137,7 @@ try {
   }
   assert.equal(dropHello, false);
   assert.equal(dropPage, false);
-  assert.ok(await key(18).isDisabled());
+  assert.ok(await key(18).isEnabled());
   assert.ok(await page.locator('#sim-power').isDisabled());
   assert.equal(await page.locator('#vfo-a, #radio, #channel-form').count(), 0);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -151,6 +151,31 @@ try {
     if (folder) await page.screenshot({path:resolve(folder,variant+'-'+label+'.png'),fullPage:true});
   };
   await capture('home');
+  const ptt = key(18);
+  const box = await ptt.boundingBox();
+  const hold = async () => {
+    await page.mouse.move(box.x + 12, box.y + box.height/2);
+    await page.mouse.down();
+    await page.waitForFunction(() => document.querySelector('#sim-status').textContent.includes('PTT 已按下'));
+    await page.waitForTimeout(130);
+    await fixture.send('ptt-started');
+    await page.waitForFunction(() => document.querySelector('#handset').dataset.transmitting === 'true',
+      null, {timeout:3500});
+    assert.match(await page.innerText('#sim-status'), /发射中/);
+  };
+  await hold();
+  await capture('ptt');
+  await page.mouse.up();
+  await connected();
+  await fixture.send('ptt-released');
+  await page.waitForTimeout(300);
+  await hold();
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await connected();
+  await page.mouse.up();
+  await fixture.send('ptt-released');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('#handset').getAttribute('data-transmitting'), 'false');
   const home = await image();
   await fixture.send('local-menu');
   await waitForImage(home);
@@ -200,12 +225,29 @@ try {
   }
   await page.click(button);
   await connected();
-  await page.click('#tab-sim');
+  // The radio is still in the plugin list after the client reconnects.
+  // Verify a rejected PTT, then explicitly return to the main screen.
+  await ptt.focus();
+  await page.keyboard.down('Space');
+  await page.waitForFunction(() => document.querySelector('#sim-status').textContent.includes('PTT 未执行'));
+  await page.keyboard.up('Space');
+  await fixture.send('ptt-released');
+  const list = await image();
+  await page.waitForTimeout(200);
+  await key(14).click();
+  await page.waitForTimeout(250);
+  await fixture.send('wait-key');
+  await waitForImage(list);
+  await page.waitForTimeout(300);
+  await hold();
+  await page.evaluate(() => document.querySelector('#tab-sim').click());
+  await fixture.send('ptt-expired');
+  await page.mouse.up();
   await page.waitForFunction(() => document.getElementById('sim-status').textContent.includes('仿真运行中'));
   assert.ok(await key(18).isEnabled());
   assert.ok(writes > 15);
   assert.deepEqual(faults, []);
-  console.log(variant, serial ? 'USB' : 'BLE', 'simulator, live LCD, local/remote menu keys, long 8, disconnect and reconnect OK');
+  console.log(variant, serial ? 'USB' : 'BLE', 'simulator, real ARM TX/RX, PTT release, blur, loss, live LCD, menu, long 8 and reconnect OK');
 } catch (error) {
   console.error(await page.locator('#sim-status').innerText(), faults);
   throw error;

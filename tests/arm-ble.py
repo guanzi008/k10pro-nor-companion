@@ -118,6 +118,12 @@ for pc, hook in ((SI_TX, si_send), (SI_RX, si_receive), (0x0801D890, board.delay
 board.put_u32(0x40002804, 1 << 5)
 
 if "--panel" in sys.argv:
+    # Use simulated battery ADC input so the stock TX checks run normally.
+    board.put_u32(0x40012450, 2100)
+    board.run(0x0800eee0, max_instructions=300000)
+    board.uc.mem_write(0x200001c2, struct.pack('<4H', *([2100]*4)))
+    board.run(0x080056b0, registers=((UC_ARM_REG_R0,0),(UC_ARM_REG_R1,0)), max_instructions=300000)
+    board.wait(120)
     board.put(0x200000b3, 4)  # stock battery icon
     board.run(0x0801734c, max_instructions=550000)
     board.run(0x08015890, max_instructions=550000)  # redraw only lower seven pages
@@ -167,7 +173,16 @@ if "--serial" not in sys.argv:
 
 for line in sys.stdin:
     item = line.strip()
-    if item == "wait-key":
+    if item == "ptt-started":
+        board.wait(8)
+        assert board.get(0x2000019a) == 1 and board.radio[0x33] & 32, "radio not in TX"
+        reply = drain()
+    elif item in ("ptt-released", "ptt-expired"):
+        board.wait(6 if item == "ptt-released" else 60)
+        assert board.get(0x2000019a) == 0 and not board.radio[0x33] & 32, "PTT still transmitting"
+        assert not board.u32(0x20003764), "remote hold still active"
+        reply = drain()
+    elif item == "wait-key":
         board.wait(15)
         reply = drain()
     elif item == "wait-long":
