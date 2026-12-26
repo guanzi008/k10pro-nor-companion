@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Connect the installed APK to the ARM fixture through Android's BLE stack."""
+
+import argparse
+import asyncio
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from xml.etree import ElementTree
+
+from bumble.att import ATT_Error, ErrorCode
+from bumble.core import AdvertisingData
+from bumble.device import Device
+from bumble.gatt import Characteristic, CharacteristicValue, Service
+from bumble.hci import Address
+from bumble.transport import open_transport
+
+
+PACKAGE = "io.github.guanzi008.k10companion"
+ACTIVITY = f"{PACKAGE}/io.github.f0c.k10bleplus.MainActivity"
+PAYLOAD = 20
+UI_DUMP = "/data/local/tmp/k10-gatt.xml"
+
+
+class Android:
+    def __init__(self, adb, serial):
+        self.command = [adb, "-s", serial]
+
+    def run(self, *args):
+        return subprocess.check_output([*self.command, *args], timeout=30)
+
+    def find(self, label, timeout=20, *, prefix=False):
+        deadline = time.monotonic() + timeout
+        while True:
+            self.run("shell", "uiautomator", "dump", UI_DUMP)
+            ui = ElementTree.fromstring(self.run("exec-out", "cat", UI_DUMP))
+            labels = []
+            for node in ui.iter("node"):
+                text = node.get("text") or node.get("content-desc")
+                if text and (text.startswith(label) if prefix else text == label):
+                    return node
+                if text:
+                    labels.append(text)
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"Missing {label!r}: {labels}")
+
+    def tap(self, label):
+        x0, y0, x1, y1 = (int(value) for value in re.findall(r"\d+", self.find(label).get("bounds")))
+        self.run("shell", "input", "tap", str((x0 + x1) // 2), str((y0 + y1) // 2))
+
+
+def exercise(android, apk, address, variant):
+    android.run("shell", "am", "force-stop", PACKAGE)
+    android.run("install", "-r", "-g", str(apk))
+    android.run("shell", "am", "start", "-W", "-n", ACTIVITY)
+    try:
+        android.tap("BLE")
+        # Scan for this variant if the app has not already reconnected to it.
+        try:
+            android.find("8.01.53 · MTU 20 B", timeout=4)
+        except AssertionError:
+            android.tap("Scan")
+            android.tap(address)
+        android.find("8.01.53 · MTU 20 B")
+        print(f"{variant}: Android GATT handshake at MTU 23", flush=True)
+        android.tap("Done & Return")
+        android.tap("Channels")
+        android.tap("64")
+        android.tap("Read Radio")
+        android.find("已读到 ", prefix=True)
+        android.tap("本地中继")
+        android.tap("本地中继")
+        android.run("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 4)
+        name = "GATT53" if variant == "main" else "DIRECT53"
+        android.run("shell", "input", "text", name)
+        android.run("shell", "input", "keyevent", "KEYCODE_BACK")
+        android.tap("Save")
+        android.tap("Write Radio")
+        android.find("已写入并核对 1 个信道")
+        android.tap("Read Radio")
+        android.find("已读到 ", prefix=True)
+        android.find(name)
+        print(f"{variant}: Chinese channel received, edit saved and read back", flush=True)
+        android.tap("Radio")
+        android.tap("BLE")
+        android.tap("Disconnect")
+        android.find("Not Connected")
+        android.tap("Reconnect")
+        android.find("8.01.53 · MTU 20 B")
+        android.tap("Done & Return")
+        android.tap("Channels")
+        android.tap("Read Radio")
+        android.find("已读到 ", prefix=True)
+        android.find(name)
+        print(f"{variant}: manual reconnect and channel readback passed", flush=True)
+    finally:
+        android.run("shell", "am", "force-stop", PACKAGE)
+
+
+async def serve(radio, board, incoming, notify):
+    while True:
+        request, link = await incoming.get()
+        board.stdin.write((request + "\n").encode())
+        await board.stdin.drain()
+        reply = (await board.stdout.readline()).strip()
+        if not reply:
+            raise RuntimeError("ARM fixture stopped during BLE communication")
+        if reply != b"-" and link is not None:
+            data = bytes.fromhex(reply.decode())
+            for start in range(0, len(data), PAYLOAD):
+                await radio.notify_subscriber(link, notify, data[start:start + PAYLOAD])
+
+
+async def run(args):
+    address = "C0:12:34:56:78:53" if args.variant == "main" else "C0:12:34:56:78:54"
+    name = "UV-K10Pro-SIM"
+    android = Android(args.adb, args.serial)
+    fixture = Path(__file__).with_name("arm-ble.py")
+    board = await asyncio.create_subprocess_exec(
+        sys.executable, fixture, args.archive.resolve(), args.variant, "--install",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+    try:
+        async with await open_transport(f"tcp-client:127.0.0.1:{args.hci_port}") as hci:
+            radio = Device.with_hci(name, Address(address), hci.source, hci.sink)
+            radio.gatt_server.max_mtu = PAYLOAD + 3
+            incoming = asyncio.Queue()
+
+            def connected(link):
+                link.on(link.EVENT_DISCONNECTION, lambda _: incoming.put_nowait(("disconnect", None)))
+                incoming.put_nowait(("reconnect", None))
+
+            def write(link, data):
+                if len(data) > PAYLOAD:
+                    raise ATT_Error(ErrorCode.INVALID_ATTRIBUTE_LENGTH)
+                incoming.put_nowait((data.hex(), link))
+
+            notify = Characteristic("FFF3", Characteristic.Properties.NOTIFY,
+                                    Characteristic.Permissions.READABLE)
+            transmit = Characteristic("FFF2", Characteristic.Properties.WRITE,
+                                      Characteristic.Permissions.WRITEABLE, CharacteristicValue(write=write))
+            radio.add_service(Service("FF12", [transmit, notify]))
+            radio.on(radio.EVENT_CONNECTION, connected)
+            await radio.power_on()
+            assert (await asyncio.wait_for(board.stdout.readline(), 90)).strip() == b"# ready"
+            await radio.start_advertising(auto_restart=True, advertising_data=bytes(AdvertisingData([
+                (AdvertisingData.FLAGS, b"\x06"),
+                (AdvertisingData.COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS, b"\x12\xff"),
+                (AdvertisingData.COMPLETE_LOCAL_NAME, name.encode()),
+            ])))
+            bridge = asyncio.create_task(serve(radio, board, incoming, notify))
+            test = asyncio.create_task(asyncio.to_thread(exercise, android, args.apk, address, args.variant))
+            try:
+                done, _ = await asyncio.wait((bridge, test), return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                bridge.cancel()
+                await asyncio.gather(bridge, return_exceptions=True)
+    finally:
+        board.stdin.close()
+        await board.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("apk", type=Path)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("variant", choices=["main", "mainDirect"])
+    parser.add_argument("--adb", default="adb")
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--hci-port", type=int, default=22378)
+    options = parser.parse_args()
+    if not re.fullmatch(r"emulator-\d+", options.serial):
+        parser.error("--serial must identify the Android test emulator")
+    asyncio.run(run(options))
