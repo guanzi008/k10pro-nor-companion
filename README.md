@@ -12,12 +12,13 @@ Android 版沿用 K10 BLE Plus v1.3.6 的原生界面。底栏从左到右是地
 
 1. 升级时请覆盖安装新版工作台固件，再正常开机补装资源。插件中心显示资源就绪后，点 **断开并打开工作台**，网页会先释放串口。
 2. 用桌面 Chrome 或 Edge 打开工作台。点 **USB 真机** 选择串口，或打开机身蓝牙，点 **蓝牙真机** 选择设备。使用蓝牙时，先断开占用手台的其他应用。
-3. 收到首屏后可点按、长按机身按键，也可用电脑键盘。长按 8 后松开可打开应用列表，按 MENU 启动，EXIT 返回。PTT 和电源只能在机身操作。点 **断开** 结束连接，点 **仿真** 重新运行本地模拟器。
-4. Android 使用原生电台界面。0.3.5 会在没有收到有效回复时重复握手，最多尝试三次。首次读取实时状态最多尝试两次。信道写入不会自动重发。
+3. 收到首屏后可点按、长按机身按键，也可用电脑键盘。长按 8 后松开可打开应用列表，按 MENU 启动，EXIT 返回。回到主屏，按住网页左侧 **PTT**，看到「发射中」后对着手台麦克风讲话，松开结束。页面失焦会松键，断线后手台会自动释放远程 PTT。电源键只能在机身操作。点 **断开** 结束连接，点 **仿真** 重新运行本地模拟器。
+4. Android 0.3.6 在电台页显示手台电量和电压。点 A 或 B 的频率行切换主侧，手台确认后高亮。需要查看完整设置时，在设置页手动读取。App 会在没有收到有效回复时重复握手，最多尝试三次。首次读取实时状态最多尝试两次。信道写入不会自动重发。
 5. 如果没有收到完整状态，电台页会单独读取两侧实时频率。若仅能读到上次保存的信道或 VFO，会标注 **已保存频率**。点刷新可重新请求实时数据，收到完整状态后自动恢复调频。
 
 ## 音频和卫星
 
+- 在手台选择原厂蓝牙上报模式。在电台页打开 **接收音频** 和 **用手机喇叭监听**。有信号打开静噪后开始播放，可查看帧数和丢帧数。使用网页 PTT 前先关闭接收音频。
 - 接收音频支持实时播放、随静噪录音和 WAV 导出。Android 的 **接收音频** 详情页可在关闭手机扬声器时解码 SSTV，也可选择 **导入 WAV 解码**。支持 8–48 kHz、16 位单声道 PCM WAV，最大 10 MB。
 - 卫星页可以用手台 GPS 或手填坐标作为观测点，下载或导入轨道数据并计算 24 小时内的过境。开启跟踪后按多普勒补偿接收频率，到地平线以下恢复机身设置。轨道来源为 CelesTrak，计算使用 satellite.js。 [CelesTrak GP 数据格式](https://celestrak.org/NORAD/documentation/gp-data-formats.php)
 - 带 Si4732 的手台支持 AM、LSB、USB 调谐、滤波、AGC、音量和 BFO。短波声音由手台扬声器播放。
@@ -64,5 +65,5 @@ open ios/K10ProCompanion.xcodeproj
 - `tests/browser-radio.mjs` 用 Playwright 将移动宽度下的页面连接到同一 ARM 仿真。可用 `K10_PLAYWRIGHT` 指定 Playwright 模块、`K10_CHROMIUM` 指定浏览器。
 - 设置 `K10_ARM_PY` 为包含 Unicorn 的 Python 路径、`K10_ARM_ARCHIVE` 为 8.01.49 仿真归档目录后运行 `testDebugUnitTest`。加上 `K10_ARM_INSTALL=1` 时，先回放两版 CPS 刷写、普通 USB 枚举与配套资源补装，再用同一块模拟板接收 Kotlin 客户端以 20 B 分段发送的真实帧。回复来自手台 UART，覆盖握手、断开重连、中文信道、GPS、调频、短波和 ADPCM。
 - `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录> --install` 运行相同的固件安装联测，用网页协议读写。 `node tests/browser-radio.mjs <仿真 Python> <归档目录> mainDirect --install` 进一步使用 Chromium 界面和模拟的 GATT 设备。加 `--serial` 改用模拟 USB 端点。测试覆盖控制层和固件指令，实际蓝牙模块与手机射频链路需要真机验证。
-- Android 整机仿真使用英文界面的 Android Emulator。启动时加 `-netsim-args "--hci-port=22378 --no-test-beacons"`，开启模拟器蓝牙，再用包含 Bumble 和 Unicorn 的 Python 运行 `tests/android-gatt-radio.py <APK> <归档目录> main --serial emulator-5568`。默认 ATT MTU 247，`--mtu 23` 覆盖低容量链路，`--without-response` 模拟只支持无响应写入的 FFF2。数字直输版使用 `mainDirect`。用 `--drop-first-hello --drop-status 2` 先后丢掉首次握手和两次状态回复，核对电台页 A/B 频率、信道读写和手动重连。`--compact-only` 持续丢弃完整状态回复，`--saved-only` 还会丢弃频率短回复。
+- Android 整机仿真使用英文界面的 Android Emulator。启动时加 `-netsim-args "--hci-port=22378 --no-test-beacons"`，开启模拟器蓝牙，再用包含 Bumble 和 Unicorn 的 Python 运行 `tests/android-gatt-radio.py <APK> <归档目录> main --serial emulator-5568`。默认 ATT MTU 247，`--mtu 23` 覆盖低容量链路，`--without-response` 模拟只支持无响应写入的 FFF2。数字直输版使用 `mainDirect`。加 `--audio` 可检查电压、切换主侧和 12 秒音频播放。用 `--drop-first-hello --drop-status 2` 先后丢掉首次握手和两次状态回复，核对电台页 A/B 频率、信道读写和手动重连。`--compact-only` 持续丢弃完整状态回复，`--saved-only` 还会丢弃频率短回复。
 - `android/LICENSE` 和 `android/NOTICE` 保留 [f0c Android 源码](https://github.com/f0c/uv-k10-pro-firmware-custom/tree/44b53225f185380c2588606f801d3cbfa36adc77/android) 的许可和归属。Farad WASM 对应源码固定在 [fork 提交](https://github.com/guanzi008/farad/tree/e9c6f9e0b274efe32be2eb2dda9ad8707a10346a)。
