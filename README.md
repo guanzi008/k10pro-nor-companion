@@ -2,31 +2,31 @@
 
 [打开网页版](https://guanzi008.github.io/k10pro-nor-companion/) · [Android APK](https://github.com/guanzi008/k10pro-nor-companion/releases/latest) · [Farad fork](https://github.com/guanzi008/farad/tree/k10pro-companion)
 
-适配 UV-K10 Pro 中文 8.01.53 标准版和直输版。USB 和蓝牙可读写已存信道。安装工作台固件和配套 NOR 资源后，通过蓝牙可读取实时 A/B、临时调频、控制 Si4732，以及接收音频。原厂 APRS、KISS、GPS/NMEA 上报继续支持。
+网页只有一台 UV-K10 Pro。打开时自动进入仿真，选择 **USB 真机** 或 **蓝牙真机** 后，屏幕显示手台返回的 128 × 64 点阵，键盘操作交给手台处理。
 
-Android 版沿用 K10 BLE Plus v1.3.6 的原生界面。底栏从左到右是地图、卫星、电台、频道和设置。使用电台页的 **连接** 扫描手台。如果已经安装配套工作台固件和 NOR 资源，直接更新 APK 即可。 [f0c 上游版本](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)
+Android 版沿用 K10 BLE Plus v1.3.6 的原生界面。底栏从左到右是地图、卫星、电台、频道和设置。使用电台页的 **连接** 扫描手台。支持读写已存信道、实时 A/B、临时调频、Si4732、接收音频和原厂 APRS、KISS、GPS/NMEA 上报。 [f0c 上游版本](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)
 
 安装配套固件时，在插件中心选择「8.01.53 工作台标准版」或「8.01.53 工作台数字直输版」。刷好后正常开机，点「连接手台」补装 NOR 资源。 [配套固件安装页](https://k10.mm.md/?edition=workbench#firmware)
 
 ## 连接真机
 
-1. USB 用桌面 Chrome 或 Edge。在手台开机后点 **USB 连接**，授权对应串口。
-2. 蓝牙先在手台打开蓝牙。Android App 根据配套固件返回的状态识别上报模式。网页版选择与手台一致的上报模式，再点 **蓝牙连接**。勾选 **仅接收上报** 时，网页订阅 `FFF3` 并等候手台主动上报。
-3. 连接后可按范围读取、筛选、编辑已存信道并导出 CSV。频段属性沿用手台配置，跨频段调整和批量写频使用页内写频工具。固件和插件继续用现有安装入口。
-4. 临时调频会在手机发出恢复命令、手台按键、PTT 或蓝牙断开时结束。音频使用手台的原厂 APRS 上报模式。使用 Android App 可接收 SSTV 或导入 PCM WAV 解码。
+1. 升级时请覆盖安装新版工作台固件，再正常开机补装资源。旧版缺少屏幕与按键命令。插件中心显示资源就绪后，先点断开，释放串口。
+2. 用桌面 Chrome 或 Edge 打开工作台。点 **USB 真机** 选择串口，或打开机身蓝牙，点 **蓝牙真机** 选择设备。使用蓝牙时，先断开占用手台的其他应用。
+3. 收到首屏后可点按、长按机身按键，也可用电脑键盘。长按 8 后松开可打开应用列表，按 MENU 启动，EXIT 返回。PTT 和电源只能在机身操作。点 **断开** 结束连接，点 **仿真** 重新运行本地模拟器。
+4. Android 使用原生电台界面。0.3.4 会在没有收到有效回复时重复握手，最多尝试三次。首次读取实时状态最多尝试两次。信道写入不会自动重发。
 
 ## 音频和卫星
 
-- 接收音频支持实时播放、随静噪录音和 WAV 导出。Android 的 **接收音频** 详情页可在关闭手机扬声器时解码 SSTV，也可选择 **导入 WAV 解码**。支持 8–48 kHz、16 位单声道 PCM WAV，最大 10 MB。网页版保存最近 12 段录音。
+- 接收音频支持实时播放、随静噪录音和 WAV 导出。Android 的 **接收音频** 详情页可在关闭手机扬声器时解码 SSTV，也可选择 **导入 WAV 解码**。支持 8–48 kHz、16 位单声道 PCM WAV，最大 10 MB。
 - 卫星页可以用手台 GPS 或手填坐标作为观测点，下载或导入轨道数据并计算 24 小时内的过境。开启跟踪后按多普勒补偿接收频率，到地平线以下恢复机身设置。轨道来源为 CelesTrak，计算使用 satellite.js。 [CelesTrak GP 数据格式](https://celestrak.org/NORAD/documentation/gp-data-formats.php)
 - 带 Si4732 的手台支持 AM、LSB、USB 调谐、滤波、AGC、音量和 BFO。短波声音由手台扬声器播放。
 - Android 的 APRS-IS 在地图页连接。留空口令可以订阅台站，要把收到的报文转发到 APRS-IS 时请填写自己的登录口令。
 
 ## 仿真模式
 
-打开 **仿真模式**，用右上角旋钮或 **开机** 按钮启动内置 Farad 固件。网页用 WebAssembly 执行固件，按键和 LCD 布局参考 UV-K10 Pro 正面。顶部为天线、接口盖与电源，LCD 下方是 A/B、V/M、Band 和原机四列键盘，左侧有 PTT 及三个功能键。 [UV-K10 Pro 产品图](https://tiengu.com/product/quansheng-uv-k10-pro-single-radio/)
+网页打开后自动启动内置 Farad 固件。点右上角旋钮可以开关机。网页用 WebAssembly 执行固件，按键和 LCD 布局参考 UV-K10 Pro 正面。顶部为天线、接口盖与电源，LCD 下方是 A/B、V/M、Band 和原机四列键盘，左侧有 PTT 及三个功能键。 [UV-K10 Pro 产品图](https://tiengu.com/product/quansheng-uv-k10-pro-single-radio/)
 
-选择 **本地应用映像** 可试运行已构建的 `main.raw` 或 `mainDirect.raw`，可提供配套的 4 MiB NOR 镜像。8.01.53 完整冷启动仍在验证。网页在本地读取所选文件。
+关机后展开 **仿真设置**，选择 **本地应用映像** 可试运行已构建的 `main.raw` 或 `mainDirect.raw`，可提供配套的 4 MiB NOR 镜像。8.01.53 完整冷启动仍在验证。网页在本地读取所选文件。
 
 ```sh
 rustup target add --toolchain stable wasm32-unknown-unknown
@@ -48,8 +48,7 @@ Android 8.0 及以上支持安装，包名为 `io.github.guanzi008.k10companion`
 在装好 Xcode 与 XcodeGen 的 Mac 上构建 iPhone 版。最低 iOS 16。真机安装时在 Xcode 指定签名团队。
 
 ```sh
-mkdir -p ios/Site
-cp -R web/. ios/Site/
+bash scripts/build-ios-site.sh
 xcodegen generate --spec ios/project.yml --project ios
 open ios/K10ProCompanion.xcodeproj
 ```
@@ -63,6 +62,6 @@ open ios/K10ProCompanion.xcodeproj
 - `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录>` 把客户端帧送入工作台固件的 BLE 串口接收环，核对调频恢复、写频回读、短波和 WAV。
 - `tests/browser-radio.mjs` 用 Playwright 将移动宽度下的页面连接到同一 ARM 仿真。可用 `K10_PLAYWRIGHT` 指定 Playwright 模块、`K10_CHROMIUM` 指定浏览器。
 - 设置 `K10_ARM_PY` 为包含 Unicorn 的 Python 路径、`K10_ARM_ARCHIVE` 为 8.01.49 仿真归档目录后运行 `testDebugUnitTest`。加上 `K10_ARM_INSTALL=1` 时，先回放两版 CPS 刷写、普通 USB 枚举与配套资源补装，再用同一块模拟板接收 Kotlin 客户端以 20 B 分段发送的真实帧。回复来自手台 UART，覆盖握手、断开重连、中文信道、GPS、调频、短波和 ADPCM。
-- `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录> --install` 运行相同的固件安装联测，用网页协议读写。 `node tests/browser-radio.mjs <仿真 Python> <归档目录> mainDirect --install` 进一步使用 Chromium 界面和模拟的 GATT 设备。测试覆盖控制层和固件指令，实际蓝牙模块与手机射频链路需要真机验证。
-- Android 整机仿真使用英文界面的 Android Emulator。启动时加 `-netsim-args "--hci-port=22378 --no-test-beacons"`，开启模拟器蓝牙，再用包含 Bumble 和 Unicorn 的 Python 运行 `tests/android-gatt-radio.py <APK> <归档目录> main --serial emulator-5568`。默认 ATT MTU 247，`--mtu 23` 覆盖低容量链路，`--without-response` 模拟只支持无响应写入的 FFF2。数字直输版使用 `mainDirect`。脚本检查 APK 的握手、信道读写和手动重连。
+- `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录> --install` 运行相同的固件安装联测，用网页协议读写。 `node tests/browser-radio.mjs <仿真 Python> <归档目录> mainDirect --install` 进一步使用 Chromium 界面和模拟的 GATT 设备。加 `--serial` 改用模拟 USB 端点。测试覆盖控制层和固件指令，实际蓝牙模块与手机射频链路需要真机验证。
+- Android 整机仿真使用英文界面的 Android Emulator。启动时加 `-netsim-args "--hci-port=22378 --no-test-beacons"`，开启模拟器蓝牙，再用包含 Bumble 和 Unicorn 的 Python 运行 `tests/android-gatt-radio.py <APK> <归档目录> main --serial emulator-5568`。默认 ATT MTU 247，`--mtu 23` 覆盖低容量链路，`--without-response` 模拟只支持无响应写入的 FFF2。数字直输版使用 `mainDirect`。加上 `--drop-first-hello --drop-first-status` 可在模拟的 FFF3 端分别丢掉首次握手和首次状态回复，检查 APK 自动恢复、信道读写和手动重连。
 - `android/LICENSE` 和 `android/NOTICE` 保留 [f0c Android 源码](https://github.com/f0c/uv-k10-pro-firmware-custom/tree/44b53225f185380c2588606f801d3cbfa36adc77/android) 的许可和归属。Farad WASM 对应源码固定在 [fork 提交](https://github.com/guanzi008/farad/tree/e9c6f9e0b274efe32be2eb2dda9ad8707a10346a)。
