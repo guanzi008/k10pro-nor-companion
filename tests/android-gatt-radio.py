@@ -130,6 +130,13 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         try:
             android.find(identity, timeout=8)
         except AssertionError:
+            # A previous run may have left the other simulated model saved.
+            try:
+                android.find("Disconnect", timeout=2)
+                android.tap("Disconnect")
+                android.find("Not Connected")
+            except AssertionError:
+                pass
             android.tap("Scan")
             android.tap(address)
         android.find(identity)
@@ -241,7 +248,7 @@ async def run(args):
     payload = args.mtu - 3
     fixture = Path(__file__).with_name("arm-ble.py")
     board = await asyncio.create_subprocess_exec(
-        sys.executable, fixture, args.archive.resolve(), args.variant, "--install",
+        sys.executable, fixture, args.archive.resolve(), args.variant, *([] if args.preinstalled else ["--install"]),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     try:
         async with await open_transport(f"tcp-client:127.0.0.1:{args.hci_port}") as hci:
@@ -252,7 +259,11 @@ async def run(args):
             active = []
             loop = asyncio.get_running_loop()
 
+            resumed = asyncio.Event()
+
             def start_stream():
+                if args.stall_audio_poll:
+                    asyncio.run_coroutine_threadsafe(resumed.wait(), loop).result(timeout=24)
                 loop.call_soon_threadsafe(incoming.put_nowait, ("audio-open",active[-1]))
 
             def connected(link):
@@ -260,10 +271,25 @@ async def run(args):
                 link.on(link.EVENT_DISCONNECTION, lambda _: incoming.put_nowait(("disconnect", None)))
                 incoming.put_nowait(("reconnect", None))
 
-            def write(link, data):
+            stalled = False
+            audio_started = False
+            async def write(link, data):
+                nonlocal stalled, audio_started
                 if len(data) > payload:
                     raise ATT_Error(ErrorCode.INVALID_ATTRIBUTE_LENGTH)
                 incoming.put_nowait((data.hex(), link))
+                # The firmware can answer on FFF3 even though Android still
+                # has no ATT response for the write. Hold that response beyond
+                # the app's deadline and require a fresh GATT session.
+                if data.startswith(bytes.fromhex("abcd0600e007020001")):
+                    audio_started = True
+                    if stalled and len(active) >= 2:
+                        resumed.set()
+                should_stall = args.stall_write or (args.stall_audio_poll and audio_started)
+                if should_stall and not stalled and data.startswith(bytes.fromhex("abcd0400b007")):
+                    stalled = True
+                    print("Stalling FFF2 status write response", flush=True)
+                    await asyncio.sleep(3.2)
 
             notify = Characteristic("FFF3", Characteristic.Properties.NOTIFY,
                                     Characteristic.Permissions.READABLE)
@@ -274,7 +300,8 @@ async def run(args):
             radio.add_service(Service("FF12", [transmit, notify]))
             radio.on(radio.EVENT_CONNECTION, connected)
             await radio.power_on()
-            assert (await asyncio.wait_for(board.stdout.readline(), 90)).strip() == b"# ready"
+            if not args.preinstalled:
+                assert (await asyncio.wait_for(board.stdout.readline(), 90)).strip() == b"# ready"
             await radio.start_advertising(auto_restart=True, advertising_data=bytes(AdvertisingData([
                 (AdvertisingData.FLAGS, b"\x06"),
                 (AdvertisingData.COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS, b"\x12\xff"),
@@ -290,6 +317,9 @@ async def run(args):
                 done, _ = await asyncio.wait((bridge, test), return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     task.result()
+                if args.stall_write or args.stall_audio_poll:
+                    assert stalled and len(active) >= 2, "No fresh link after stalled write"
+                    print("Recovered stalled FFF2 on a new GATT connection", flush=True)
             finally:
                 bridge.cancel()
                 await asyncio.gather(bridge, return_exceptions=True)
@@ -308,6 +338,9 @@ if __name__ == "__main__":
     parser.add_argument("--hci-port", type=int, default=22378)
     parser.add_argument("--mtu", type=int, choices=(23, 247), default=247)
     parser.add_argument("--without-response", action="store_true")
+    parser.add_argument("--stall-write", action="store_true")
+    parser.add_argument("--stall-audio-poll", action="store_true")
+    parser.add_argument("--preinstalled", action="store_true")
     parser.add_argument("--drop-first-hello", action="store_true")
     parser.add_argument("--drop-first-status", dest="drop_status", action="store_const", const=1, default=0)
     parser.add_argument("--drop-status", type=int, choices=range(4), default=0)
@@ -316,6 +349,10 @@ if __name__ == "__main__":
     mode.add_argument("--compact-only", action="store_true")
     mode.add_argument("--audio", action="store_true")
     options = parser.parse_args()
+    if options.stall_audio_poll and not options.audio:
+        parser.error("--stall-audio-poll requires --audio")
+    if (options.stall_audio_poll or options.stall_write) and options.without_response:
+        parser.error("Stalling an ATT response requires write with response")
     if not re.fullmatch(r"emulator-\d+", options.serial):
         parser.error("--serial must identify the Android test emulator")
     asyncio.run(run(options))
