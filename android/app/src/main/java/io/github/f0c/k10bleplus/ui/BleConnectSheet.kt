@@ -55,6 +55,7 @@ import io.github.f0c.k10bleplus.ui.theme.K10Red
 fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val state by vm.ble.state.collectAsState()
+    val busy by vm.isBusy.collectAsState()
     val devices by vm.ble.discoveredDevices.collectAsState()
     val payloadSize by vm.ble.mtuSize.collectAsState()
     val fw by vm.ble.firmwareVersion.collectAsState()
@@ -91,7 +92,7 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                 if (state is BleConnectionState.Scanning) {
                     TextButton(onClick = { vm.ble.stopScan() }) { Text(stringResource(R.string.stop)) }
                 } else {
-                    TextButton(onClick = { vm.ble.startScan() }) { Text(stringResource(R.string.scan)) }
+                    TextButton(enabled = !state.isConnected && state !is BleConnectionState.Connecting, onClick = { vm.ble.startScan() }) { Text(stringResource(R.string.scan)) }
                 }
             }
 
@@ -110,6 +111,7 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                                     if (state.isConnected) {
                                         Text(
                                             if (fw.isEmpty()) stringResource(R.string.ble_handshaking)
+                                            else if (state.isUsb) "$fw · USB CDC"
                                             else "$fw · ATT MTU ${payloadSize + 3} · $payloadSize B",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -125,6 +127,14 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                                         Text(stringResource(R.string.disconnect), color = K10Red)
                                     }
                                 }
+                            }
+                            if (!state.isUsb) {
+                                OutlinedButton(onClick = { vm.ble.connectUsb() },
+                                    enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                                    Text(stringResource(if (state.isConnected || state is BleConnectionState.Connecting) R.string.usb_switch else R.string.usb_connect))
+                                }
+                                Text(stringResource(R.string.usb_hint), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (state.isConnected) {
                                 Button(
@@ -146,7 +156,7 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                 }
 
                 // Auto-reconnect & filter
-                item {
+                if (!state.isUsb) item {
                     Surface(shape = RoundedCornerShape(14.dp), tonalElevation = 2.dp) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -190,59 +200,61 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                 }
 
                 // Nearby devices
-                item {
-                    Text(
-                        stringResource(R.string.ble_nearby_devices),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (devices.isEmpty()) {
+                if (!state.isConnected && state !is BleConnectionState.Connecting) {
                     item {
-                        Surface(shape = RoundedCornerShape(14.dp), tonalElevation = 2.dp) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (state is BleConnectionState.Scanning) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(stringResource(R.string.ble_scanning_hint))
-                                } else {
-                                    Text(
-                                        stringResource(R.string.ble_tap_scan_hint),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                        Text(
+                            stringResource(R.string.ble_nearby_devices),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (devices.isEmpty()) {
+                        item {
+                            Surface(shape = RoundedCornerShape(14.dp), tonalElevation = 2.dp) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (state is BleConnectionState.Scanning) {
+                                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(stringResource(R.string.ble_scanning_hint))
+                                    } else {
+                                        Text(
+                                            stringResource(R.string.ble_tap_scan_hint),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                } else {
-                    items(devices, key = { it.address }) { dev ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            tonalElevation = 2.dp,
-                            modifier = Modifier.fillMaxWidth().clickable { vm.ble.connect(dev.address) }
-                        ) {
-                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(dev.name, fontWeight = FontWeight.Medium)
+                    } else {
+                        items(devices, key = { it.address }) { dev ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                tonalElevation = 2.dp,
+                                modifier = Modifier.fillMaxWidth().clickable { vm.ble.connect(dev.address) }
+                            ) {
+                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(dev.name, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            dev.address,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Text(
-                                        dev.address,
+                                        "${dev.rssi} dBm",
                                         style = MaterialTheme.typography.bodySmall,
                                         fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (dev.rssi > -75) K10Green else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(
-                                    "${dev.rssi} dBm",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (dev.rssi > -75) K10Green else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }

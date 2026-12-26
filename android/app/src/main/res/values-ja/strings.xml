@@ -27,7 +27,7 @@
     <string name="copy">コピー</string>
     <string name="clear">消去</string>
 
-    <string name="ble_title">BLE 接続設定</string>
+    <string name="ble_title">Bluetooth / USB</string>
     <string name="ble_idle">未接続</string>
     <string name="ble_scanning">スキャン中…</string>
     <string name="ble_connecting">%1$s に接続中…</string>
@@ -44,7 +44,7 @@
     <string name="ble_scanning_hint">UV-K10 Pro / K8 を検索中…</string>
     <string name="ble_tap_scan_hint">右上の「スキャン」をタップしてください。</string>
 
-    <string name="radio_tap_connect_hint">右のボタンから BLE で無線機に接続</string>
+    <string name="radio_tap_connect_hint">Bluetooth / USB</string>
     <string name="radio_tdr_on">デュアルワッチ: オン</string>
     <string name="radio_tdr_off">デュアルワッチ: オフ</string>
     <string name="radio_cross_band">クロスバンド</string>

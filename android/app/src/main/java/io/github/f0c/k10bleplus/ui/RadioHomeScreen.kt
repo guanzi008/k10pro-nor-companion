@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.ChevronRight
@@ -160,8 +161,8 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                 actions = {
                     IconButton(onClick = { vm.setShowBleSheet(true) }) {
                         Icon(
-                            imageVector = if (bleState.isConnected) Icons.Filled.BluetoothConnected else Icons.Filled.BluetoothDisabled,
-                            contentDescription = "BLE",
+                            imageVector = if (bleState.isUsb) Icons.Filled.Usb else if (bleState.isConnected) Icons.Filled.BluetoothConnected else Icons.Filled.BluetoothDisabled,
+                            contentDescription = if (bleState.isUsb) "USB" else "BLE",
                             tint = if (bleState.isConnected) K10Green else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -280,7 +281,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                         }
                     }
 
-                    if (!ready && (vfoA != null || vfoB != null)) {
+                    if (!ready && !bleState.isUsb && (vfoA != null || vfoB != null)) {
                         Text(if (vfoA?.frequencyOnly == true) "实时频率 · 等待完整状态" else "已保存频率 · 等待实时同步",
                             style = MaterialTheme.typography.labelSmall)
                     }
@@ -290,7 +291,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                         val rssi = if (side == 0) rssiA else rssiB
                         VfoBandRow(tag, settings.mainVfoB == (side == 1), if (side == 0) vfoA else vfoB,
                             rssi, vm.sMeterFromDbm(rssi), stepLabel, switching == side,
-                            ready && switching == null && !isBusy) {
+                            (ready || (bleState.isUsb && vm.ble.usbPanel && vfoA != null)) && switching == null && !isBusy) {
                             tuneSide = 255
                             vm.selectSide(side)
                         }
@@ -300,99 +301,104 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                             fix.altitude?.let { " · $it m" }.orEmpty()), style = MaterialTheme.typography.labelSmall)
                     }
 
-                    HorizontalDivider()
+                    if (bleState.isUsb) {
+                        Text(stringResource(R.string.usb_features), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        HorizontalDivider()
 
-                    // Live RAM Tune bar
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = freqInput,
-                            enabled = ready && !isBusy,
-                            onValueChange = { freqInput = it },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                val mhz = freqInput.toDoubleOrNull()
-                                if (mhz != null && mhz in 25.0..580.0) {
-                                    vm.liveTune(mhz, noAck = false, side = tuneSide)
-                                }
-                            },
-                            enabled = ready && !isBusy
-                        ) {
-                            Text(stringResource(R.string.tune))
-                        }
-                    }
-                    if (ready) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(255 to stringResource(R.string.stock_tune_current), 0 to "A", 1 to "B").forEach { (value, title) ->
-                                FilterChip(selected = tuneSide == value, onClick = {
-                                    tuneSide = value
-                                }, label = { Text(title) })
-                            }
-                        }
-                    }
-
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val base = freqInput.toDoubleOrNull() ?: currentTune ?: return@OutlinedButton
-                                val next = max(25.0, base - stepKHz / 1000.0)
-                                freqInput = String.format(Locale.US, "%.5f", next)
-                                vm.liveTune(next, noAck = true, side = tuneSide)
-                            },
-                            enabled = ready && !isBusy,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("-$stepLabel", maxLines = 1)
-                        }
-
-                        Box {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.clickable { stepMenuExpanded = true }
+                        // Live RAM Tune bar
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = freqInput,
+                                enabled = ready && !isBusy,
+                                onValueChange = { freqInput = it },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    val mhz = freqInput.toDoubleOrNull()
+                                    if (mhz != null && mhz in 25.0..580.0) {
+                                        vm.liveTune(mhz, noAck = false, side = tuneSide)
+                                    }
+                                },
+                                enabled = ready && !isBusy
                             ) {
-                                Text(
-                                    stepLabel,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text(stringResource(R.string.tune))
                             }
-                            DropdownMenu(expanded = stepMenuExpanded, onDismissRequest = { stepMenuExpanded = false }) {
-                                stepOptions.forEach { s ->
-                                    val txt = if (s % 1.0 == 0.0) String.format(Locale.US, "%.0f kHz", s)
-                                    else String.format(Locale.US, "%.2f kHz", s).replace("0 kHz", " kHz")
-                                    DropdownMenuItem(text = { Text(txt) }, onClick = {
-                                        stepKHz = s
-                                        stepMenuExpanded = false
-                                    })
+                        }
+                        if (ready) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(255 to stringResource(R.string.stock_tune_current), 0 to "A", 1 to "B").forEach { (value, title) ->
+                                    FilterChip(selected = tuneSide == value, onClick = {
+                                        tuneSide = value
+                                    }, label = { Text(title) })
                                 }
                             }
                         }
 
-                        OutlinedButton(
-                            onClick = {
-                                val base = freqInput.toDoubleOrNull() ?: currentTune ?: return@OutlinedButton
-                                val next = min(580.0, base + stepKHz / 1000.0)
-                                freqInput = String.format(Locale.US, "%.5f", next)
-                                vm.liveTune(next, noAck = true, side = tuneSide)
-                            },
-                            enabled = ready && !isBusy,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("+$stepLabel", maxLines = 1)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    val base = freqInput.toDoubleOrNull() ?: currentTune ?: return@OutlinedButton
+                                    val next = max(25.0, base - stepKHz / 1000.0)
+                                    freqInput = String.format(Locale.US, "%.5f", next)
+                                    vm.liveTune(next, noAck = true, side = tuneSide)
+                                },
+                                enabled = ready && !isBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("-$stepLabel", maxLines = 1)
+                            }
+
+                            Box {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.clickable { stepMenuExpanded = true }
+                                ) {
+                                    Text(
+                                        stepLabel,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                DropdownMenu(expanded = stepMenuExpanded, onDismissRequest = { stepMenuExpanded = false }) {
+                                    stepOptions.forEach { s ->
+                                        val txt = if (s % 1.0 == 0.0) String.format(Locale.US, "%.0f kHz", s)
+                                        else String.format(Locale.US, "%.2f kHz", s).replace("0 kHz", " kHz")
+                                        DropdownMenuItem(text = { Text(txt) }, onClick = {
+                                            stepKHz = s
+                                            stepMenuExpanded = false
+                                        })
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val base = freqInput.toDoubleOrNull() ?: currentTune ?: return@OutlinedButton
+                                    val next = min(580.0, base + stepKHz / 1000.0)
+                                    freqInput = String.format(Locale.US, "%.5f", next)
+                                    vm.liveTune(next, noAck = true, side = tuneSide)
+                                },
+                                enabled = ready && !isBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("+$stepLabel", maxLines = 1)
+                            }
                         }
                     }
                 }
             }
 
             // 3. Receive Audio Card
-            AudioCard(vm = vm, onOpenDetail = { showAudioDetail = true })
+            if (!bleState.isUsb) AudioCard(vm = vm, onOpenDetail = { showAudioDetail = true })
 
             // 4. Quick Controls Card
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
@@ -408,7 +414,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                             Spacer(Modifier.width(4.dp))
                             Text(stringResource(R.string.radio_sync_time_gps), maxLines = 1)
                         }
-                        OutlinedButton(
+                        if (!bleState.isUsb) OutlinedButton(
                             onClick = { vm.restoreRadio() },
                             enabled = ready && !isBusy,
                             modifier = Modifier.weight(1f)
@@ -418,7 +424,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                             Text(stringResource(R.string.stock_restore_radio), maxLines = 1)
                         }
                     }
-                    OutlinedButton(
+                    if (!bleState.isUsb) OutlinedButton(
                         onClick = { showShortwave = true; vm.readShortwave() },
                         enabled = ready && !isBusy,
                         modifier = Modifier.fillMaxWidth()

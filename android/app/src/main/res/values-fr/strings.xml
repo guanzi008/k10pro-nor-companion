@@ -27,7 +27,7 @@
     <string name="copy">Copier</string>
     <string name="clear">Effacer</string>
 
-    <string name="ble_title">Connexion BLE</string>
+    <string name="ble_title">Bluetooth / USB</string>
     <string name="ble_idle">Non connecté</string>
     <string name="ble_scanning">Recherche…</string>
     <string name="ble_connecting">Connexion à %1$s…</string>
@@ -44,7 +44,7 @@
     <string name="ble_scanning_hint">Recherche de UV-K10 Pro / K8…</string>
     <string name="ble_tap_scan_hint">Appuyez sur Scanner pour trouver votre radio.</string>
 
-    <string name="radio_tap_connect_hint">Appuyez sur Connecter pour lier la radio via BLE</string>
+    <string name="radio_tap_connect_hint">Bluetooth / USB</string>
     <string name="radio_tdr_on">Double veille : OUI</string>
     <string name="radio_tdr_off">Double veille : NON</string>
     <string name="radio_cross_band">Cross-Band</string>

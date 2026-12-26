@@ -27,7 +27,7 @@
     <string name="copy">複製</string>
     <string name="clear">清空</string>
 
-    <string name="ble_title">BLE 連線設定</string>
+    <string name="ble_title">連接電台</string>
     <string name="ble_idle">未連線</string>
     <string name="ble_scanning">正在掃描…</string>
     <string name="ble_connecting">正在連線 %1$s…</string>
@@ -44,7 +44,7 @@
     <string name="ble_scanning_hint">正在搜尋 UV-K10 Pro / K8 裝置…</string>
     <string name="ble_tap_scan_hint">點擊右上角「掃描」尋找附近電台（請確認電台藍牙已開啟）。</string>
 
-    <string name="radio_tap_connect_hint">點擊右側按鈕透過 BLE 連線電台</string>
+    <string name="radio_tap_connect_hint">支援藍牙或 USB 傳輸線</string>
     <string name="radio_tdr_on">雙守：開 (TDR)</string>
     <string name="radio_tdr_off">雙守：關 (單守)</string>
     <string name="radio_cross_band">跨段</string>
@@ -157,4 +157,8 @@
     <string name="sat_watch_armed">已待命：%1$s（%2$s 後）</string>
     <string name="sat_watch_recording">正在值守錄製：%1$s</string>
     <string name="sat_push_page">推送過境圖到電台</string>
+    <string name="usb_connect">USB 連接</string>
+    <string name="usb_switch">切換到 USB</string>
+    <string name="usb_hint">電台正常開機，使用 OTG 傳輸線連接手機。</string>
+    <string name="usb_features">USB 支援 A/B 切換、頻道和設定讀寫。接收音訊、臨時調頻和短波請使用藍牙。</string>
 </resources>

@@ -31,7 +31,7 @@
     <string name="copy">Copy</string>
     <string name="clear">Clear</string>
 
-    <string name="ble_title">BLE Connection</string>
+    <string name="ble_title">Radio connection</string>
     <string name="ble_idle">Not Connected</string>
     <string name="ble_scanning">Scanning…</string>
     <string name="ble_connecting">Connecting %1$s…</string>
@@ -48,7 +48,7 @@
     <string name="ble_scanning_hint">Searching for UV-K10 Pro / K8 devices…</string>
     <string name="ble_tap_scan_hint">Tap Scan to find nearby radios (make sure radio BLE is ON).</string>
 
-    <string name="radio_tap_connect_hint">Tap Connect to pair with radio via BLE</string>
+    <string name="radio_tap_connect_hint">Connect via Bluetooth or USB</string>
     <string name="radio_tdr_on">Dual Watch: ON</string>
     <string name="radio_tdr_off">Dual Watch: OFF</string>
     <string name="radio_cross_band">Cross-Band</string>
@@ -161,4 +161,8 @@
     <string name="sat_watch_armed">Armed: %1$s (%2$s)</string>
     <string name="sat_watch_recording">Recording: %1$s</string>
     <string name="sat_push_page">Send to Radio Screen</string>
+    <string name="usb_connect">Connect via USB</string>
+    <string name="usb_switch">Switch to USB</string>
+    <string name="usb_hint">Power on normally and connect an OTG data cable.</string>
+    <string name="usb_features">USB supports A/B, channels and settings. Audio, live tuning and shortwave use Bluetooth.</string>
 </resources>
