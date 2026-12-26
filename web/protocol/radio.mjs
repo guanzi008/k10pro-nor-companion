@@ -180,7 +180,17 @@ export class RadioSession {
   }
 
   async identify() {
-    const identity = parseHelloReply(await this.request(buildHello(this.sessionId, undefined, this.profile), COMMAND.HELLO_REPLY));
+    const hello = buildHello(this.sessionId, undefined, this.profile);
+    let response;
+    // A freshly connected module can acknowledge FFF2 before it forwards
+    // the first HELLO. Reuse the same session and never replay a write.
+    if (this.transport.kind === 'ble') {
+      for (let attempt = 0; attempt < 2 && !response; attempt++) {
+        response = await this.request(hello, COMMAND.HELLO_REPLY, undefined, {optional: true});
+        if (!response) this.parser.reset();
+      }
+    }
+    const identity = parseHelloReply(response ?? await this.request(hello, COMMAND.HELLO_REPLY));
     if (!/(^|\D)8\.01\.53(\D|$)/.test(identity.firmware) || identity.paramsVersion !== 0) {
       throw new Error(`此工作台适配 8.01.53，手台报告 ${identity.firmware || '未知版本'}`);
     }

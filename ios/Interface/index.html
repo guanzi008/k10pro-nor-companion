@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#162624">
+  <title>K10 Pro 工作台</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs?v=fff2"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap masthead">
+      <a class="brand" href="./">K10 Pro 工作台</a>
+      <a class="source" href="https://github.com/guanzi008/k10pro-nor-companion">GitHub</a>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="modebar" role="tablist" aria-label="工作模式">
+      <button id="tab-radio" type="button" role="tab" aria-controls="radio" aria-selected="true">连接真机</button>
+      <button id="tab-sim" type="button" role="tab" aria-controls="sim" aria-selected="false" tabindex="-1">仿真模式</button>
+    </div>
+    <section id="radio" role="tabpanel" aria-labelledby="tab-radio">
+      <div class="panels">
+        <section class="card connection" aria-labelledby="connect-title">
+          <h1 id="connect-title">连接手台</h1>
+          <p id="platform">电脑接 USB 数据线。蓝牙连接前，在手台开启蓝牙。</p>
+          <label for="report-mode">蓝牙上报模式</label>
+          <select id="report-mode">
+            <option value="stock">原厂 APRS</option>
+            <option value="kiss">APRS / KISS</option>
+            <option value="nmea">GPS / NMEA</option>
+          </select>
+          <p class="hint">选择手台当前的蓝牙上报模式。</p>
+          <label class="passive"><input id="passive" type="checkbox"> 仅接收上报</label>
+          <div class="buttons">
+            <button id="usb" type="button">USB 连接</button>
+            <button id="ble" type="button" class="secondary">蓝牙连接</button>
+            <button id="disconnect" type="button" class="secondary" hidden>断开</button>
+          </div>
+          <p id="radio-status" class="status" role="status">等待连接</p>
+        </section>
+        <section class="card" aria-labelledby="tools-title">
+          <h2 id="tools-title">写频与安装</h2>
+          <div class="links">
+            <a href="https://guanzi008.github.io/k10pro-cps-web/" target="_blank" rel="noopener noreferrer">写频与设置 <span aria-hidden="true">↗</span></a>
+            <a href="https://k10.mm.md/?edition=workbench#firmware" target="_blank" rel="noopener noreferrer">安装配套工作台固件 <span aria-hidden="true">↗</span></a>
+            <a id="app-download" href="https://github.com/guanzi008/k10pro-nor-companion/releases/latest" target="_blank" rel="noopener noreferrer">下载原生 Android App <span aria-hidden="true">↗</span></a>
+          </div>
+        </section>
+      </div>
+      <nav class="radio-nav" aria-label="对讲机功能">
+        <a href="#live-radio">实时控制</a><a href="#channels-title">信道</a>
+        <a href="#reports-title">APRS 与 GPS</a><a href="#satellite-title">卫星</a>
+      </nav>
+      <section class="card" id="live-radio" aria-labelledby="live-title">
+        <div class="section-head"><h2 id="live-title">实时控制</h2>
+          <button id="refresh-live" type="button" class="secondary" hidden>刷新状态</button>
+        </div>
+        <p id="live-note" class="hint" role="status">通过蓝牙连接 8.01.53 工作台固件后可用。</p>
+        <div id="live-controls" hidden>
+          <div id="vfo-display" class="live-lcd" aria-label="A/B 接收状态">
+            <div id="vfo-a" class="vfo-line"></div>
+            <div id="vfo-b" class="vfo-line"></div>
+            <div class="lcd-status"><span id="live-meter"></span><span id="live-gps"></span></div>
+          </div>
+          <form id="tune-form" class="control-grid" novalidate>
+            <label>接收侧<select id="tune-side"><option value="0">A</option><option value="1">B</option></select></label>
+            <label>频率 MHz <input id="tune-frequency" inputmode="decimal" placeholder="145.50000" required></label>
+            <label>解调<select id="tune-mod"><option value="255">保留</option><option value="0">FM</option><option value="1">AM</option><option value="2">SSB</option><option value="3">CW</option></select></label>
+            <label>带宽<select id="tune-bw"><option value="255">保留</option><option value="0">宽</option><option value="1">窄</option></select></label>
+            <label>静噪<input id="tune-sql" type="number" min="0" max="9" placeholder="保留"></label>
+            <div class="buttons span-all"><button type="submit">临时调频</button>
+              <button id="restore-tune" class="secondary" type="button" disabled>恢复机身设置</button></div>
+          </form>
+          <details class="subpanel" id="audio-panel">
+            <summary>蓝牙接收音频</summary>
+            <p class="hint" id="audio-note">选择原厂 APRS 上报模式后可开启。</p>
+            <div class="option-row">
+              <label><input id="audio-play" type="checkbox" checked> 实时播放</label>
+              <label><input id="audio-auto" type="checkbox"> 随静噪录音</label>
+              <label id="sstv-option" hidden><input id="audio-sstv" type="checkbox"> SSTV 接收</label>
+            </div>
+            <div class="buttons">
+              <button id="audio-power" type="button">开启接收音频</button>
+              <button id="audio-record" type="button" class="secondary" disabled>手动录音</button>
+            </div>
+            <p id="audio-counts" class="hint"></p>
+            <div id="sstv-result" hidden>
+              <p id="sstv-note" class="hint" role="status"></p>
+              <img id="sstv-image" alt="手台收到的 SSTV 图像" hidden>
+              <button id="sstv-save" type="button" class="secondary" hidden>保存图像</button>
+            </div>
+          </details>
+          <details class="subpanel" id="shortwave-panel">
+            <summary>Si4732 短波</summary>
+            <form id="sw-form" class="control-grid" novalidate>
+              <label>频率 MHz <input id="sw-frequency" inputmode="decimal" value="7.100" required></label>
+              <label>解调 <select id="sw-mode"><option value="1">AM</option><option value="2">LSB</option><option value="3">USB</option></select></label>
+              <label>滤波 <select id="sw-bandwidth"></select></label>
+              <label>BFO Hz <input id="sw-bfo" type="number" min="-15880" max="15880" value="0"></label>
+              <label>AGC 档位<input id="sw-agc" type="number" min="0" max="37" value="0"></label>
+              <label>音量<input id="sw-volume" type="number" min="0" max="63" value="30"></label>
+              <div class="buttons span-all"><button type="submit">调谐</button>
+                <button id="sw-close" type="button" class="secondary" disabled>退出短波</button></div>
+            </form>
+            <p id="sw-note" class="hint" role="status">需要手台安装 Si4732。声音由机身扬声器播放。</p>
+          </details>
+        </div>
+      </section>
+      <section class="card" id="sstv-card" aria-labelledby="sstv-title" hidden>
+        <h2 id="sstv-title">SSTV 图像</h2>
+        <label>导入 WAV 录音<input id="sstv-import" type="file" accept=".wav,audio/wav,audio/x-wav"></label>
+        <p class="hint">支持工作台录音及 8–48 kHz、16 位单声道 PCM WAV。</p>
+      </section>
+      <section class="card" id="recordings-card" aria-labelledby="recordings-title" hidden>
+        <h2 id="recordings-title">录音</h2>
+        <ol id="recordings" class="reports"></ol>
+      </section>
+      <section class="card" aria-labelledby="channels-title">
+        <div class="section-head">
+          <h2 id="channels-title">信道</h2>
+          <form id="channel-form" class="channel-form">
+            <label>起始<input id="first" type="number" min="1" max="999" value="1" required></label>
+            <label>数量<input id="count" type="number" min="1" max="64" value="16" required></label>
+            <button id="read-channels" class="secondary" disabled>读取</button>
+          </form>
+        </div>
+        <p id="channel-status" class="hint" role="status">连接后读取指定范围的信道。</p>
+        <div class="channel-actions" id="channel-actions" hidden>
+          <label>筛选 <input id="channel-filter" type="search" placeholder="名称、编号或频率"></label>
+          <button id="channel-export" type="button" class="secondary">导出 CSV</button>
+        </div>
+        <div class="table-scroll" hidden id="channel-table">
+          <table>
+            <thead><tr><th>信道</th><th>名称</th><th>接收频率 (MHz)</th><th>APRS 接收</th><th>操作</th></tr></thead>
+            <tbody id="channel-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <dialog id="channel-editor" aria-labelledby="edit-title">
+        <form id="edit-channel-form" class="control-grid" novalidate>
+          <h2 id="edit-title" class="span-all">编辑信道</h2>
+          <label class="span-all">名称 <input id="edit-name" maxlength="10"></label>
+          <label>接收频率 MHz <input id="edit-frequency" inputmode="decimal" required></label>
+          <label>频差 MHz <input id="edit-offset" inputmode="decimal" required></label>
+          <label>频差方向<select id="edit-direction"><option value="0">单工</option><option value="1">正频差</option><option value="2">负频差</option></select></label>
+          <label>解调<select id="edit-modulation"><option value="0">FM</option><option value="1">AM</option><option value="2">SSB</option><option value="3">CW</option></select></label>
+          <label>带宽<select id="edit-bandwidth"><option value="0">宽</option><option value="1">窄</option></select></label>
+          <label>功率<select id="edit-power"><option value="0">低</option><option value="1">高</option><option value="2">TURBO</option></select></label>
+          <label>静噪<input id="edit-squelch" type="number" min="0" max="9"></label>
+          <label>APRS 接收<select id="edit-aprs"><option value="0">关闭</option><option value="1">开启</option></select></label>
+          <div class="buttons span-all"><button id="edit-save" type="submit">写入并回读</button>
+            <button id="edit-cancel" type="button" class="secondary">取消</button></div>
+          <p id="edit-status" class="hint span-all" role="status"></p>
+        </form>
+      </dialog>
+      <section class="card" aria-labelledby="reports-title">
+        <div class="section-head"><h2 id="reports-title">APRS 与 GPS</h2>
+          <div class="option-row"><select id="report-filter" aria-label="筛选上报">
+            <option value="all">全部</option><option value="position">有位置</option><option value="message">消息</option>
+          </select><button id="clear" class="secondary" type="button" disabled>清空记录</button></div>
+        </div>
+        <p id="report-status" class="hint" role="status">蓝牙连接后接收手台上报。</p>
+        <ol id="reports" class="reports"></ol>
+      </section>
+      <section class="card" aria-labelledby="satellite-title"><h2 id="satellite-title">卫星过境</h2>
+        <form id="sat-form" class="control-grid" novalidate>
+          <label>卫星<select id="sat-select"></select></label>
+          <label>下行 MHz <input id="sat-frequency" inputmode="decimal" required></label>
+          <label>纬度 <input id="sat-lat" type="number" min="-90" max="90" step="any" required></label>
+          <label>经度 <input id="sat-lon" type="number" min="-180" max="180" step="any" required></label>
+          <div class="buttons span-all">
+            <button type="submit">计算过境</button><button id="sat-from-gps" type="button" class="secondary" disabled>用手台定位</button>
+            <button id="sat-track" type="button" class="secondary" disabled>跟踪接收频率</button>
+          </div>
+        </form>
+        <p id="sat-note" class="hint" role="status">输入观测位置后计算，轨道数据来自 CelesTrak。</p>
+        <details class="subpanel"><summary>导入轨道数据</summary>
+          <label>所选卫星的 TLE 或 OMM JSON
+            <input id="sat-orbit-file" type="file" accept=".txt,.tle,.json,application/json,text/plain">
+          </label>
+          <a id="sat-orbit-download" href="https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&amp;FORMAT=JSON"
+            target="_blank" rel="noopener noreferrer">下载所选卫星的轨道数据</a>
+        </details>
+        <div id="sat-results" hidden>
+          <div class="sat-reading"><canvas id="sat-sky" width="228" height="228" role="img" aria-label="卫星过境方向图"></canvas>
+            <p id="sat-now" class="hint"></p></div>
+          <div class="table-scroll"><table><thead><tr><th>进入</th><th>最高仰角</th><th>离开</th></tr></thead><tbody id="sat-passes"></tbody></table></div>
+        </div>
+      </section>
+    </section>
+    <section id="sim" role="tabpanel" aria-labelledby="tab-sim" hidden>
+      <div class="sim-layout">
+        <section class="radio-panel" aria-label="UV-K10 Pro 仿真面板">
+          <div class="handset" id="handset" data-display="off">
+            <div class="radio-top">
+              <span class="radio-antenna" aria-hidden="true"></span>
+              <span class="radio-cap" aria-hidden="true"></span>
+              <button class="power-knob" id="sim-power" type="button" aria-label="电源旋钮" aria-pressed="false" title="电源旋钮"></button>
+            </div>
+            <div class="radio-shell">
+              <div class="radio-metal">
+                <div class="radio-brand"><span>QUANSHENG</span><span class="radio-led" aria-hidden="true"></span></div>
+                <div class="bezel">
+                  <canvas id="lcd" width="128" height="64" role="img" aria-label="UV-K10 Pro 128 × 64 液晶屏"></canvas>
+                </div>
+                <div class="quick-keys" id="quick-keys" role="group" aria-label="波段与频道快捷键"></div>
+                <div class="radio-grille" aria-hidden="true"></div>
+              </div>
+              <div class="keypad" id="keypad" role="group" aria-label="菜单与数字键"></div>
+              <div class="radio-model">UV-K10 PRO</div>
+            </div>
+            <div class="side-keys" id="side-keys" role="group" aria-label="左侧按键"></div>
+          </div>
+        </section>
+        <section class="card sim-setup" aria-labelledby="sim-title">
+          <h1 id="sim-title">仿真模式</h1>
+          <label for="sim-image">运行固件</label>
+          <select id="sim-image">
+            <option value="farad">Farad · UV-K10 Pro</option>
+            <option value="local">本地应用映像</option>
+          </select>
+          <div id="sim-files" hidden>
+            <label for="firmware">应用映像 <span class="hint">.raw 或原始 .bin</span></label>
+            <input id="firmware" type="file" accept=".raw,.bin,application/octet-stream">
+            <label for="nor">4 MiB NOR 镜像 <span class="hint">可选</span></label>
+            <input id="nor" type="file" accept=".nor,.bin,.raw,application/octet-stream">
+            <p class="hint">8.01.53 的整机启动仍在验证。所选文件由浏览器在本地读取。</p>
+          </div>
+          <div class="buttons">
+            <button id="sim-run" type="button">开机</button>
+            <button id="sim-stop" type="button" class="secondary" disabled>关机</button>
+          </div>
+          <p id="sim-status" class="status" role="status">仿真手台已关机</p>
+          <p class="hint sim-brief">点击顶部旋钮开关机。用方向键导航，Enter 对应 MENU，Esc 对应 EXIT。</p>
+        </section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

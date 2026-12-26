@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
-      - run: mkdir -p ios/Site && cp -R web/. ios/Site/
+      - run: bash scripts/build-ios-site.sh
       - run: xcodegen generate --spec ios/project.yml --project ios
       - run: xcodebuild -project ios/K10ProCompanion.xcodeproj -scheme K10ProCompanion -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/.build CODE_SIGNING_ALLOWED=NO build
       - run: ditto -c -k --keepParent ios/.build/Build/Products/Debug-iphonesimulator/K10ProCompanion.app "$RUNNER_TEMP/K10Pro-Companion-iOS-Simulator.zip"

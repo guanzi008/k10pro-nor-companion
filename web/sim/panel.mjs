@@ -29,6 +29,8 @@ export function attachSimulator(el, showStatus) {
   const keyboard = new Map();
   const held = new Map();
   let worker = null;
+  let remote = null;
+  const starts = new Map();
   let running = false;
 
   function draw(bytes, displayOn = false) {
@@ -43,8 +45,8 @@ export function attachSimulator(el, showStatus) {
     ctx.putImageData(pixels, 0, 0);
   }
 
-  function send(key, input, down) {
-    if (!running) return;
+  function send(key, input, down, cancelled = false) {
+    if (!running || (remote && key === 18)) return;
     const pressed = held.get(key) ?? new Set();
     const wasDown = pressed.size > 0;
     if (down) pressed.add(input);
@@ -54,25 +56,32 @@ export function attachSimulator(el, showStatus) {
     const isDown = pressed.size > 0;
     if (wasDown === isDown) return;
     keys.get(key).classList.toggle('is-held', isDown);
-    worker?.postMessage({ type: 'key', key, down: isDown });
+    if (remote) {
+      if (isDown) starts.set(key, performance.now());
+      else {
+        if (!cancelled) remote.press(key, performance.now() - starts.get(key) >= 900);
+        starts.delete(key);
+      }
+    } else worker?.postMessage({ type: 'key', key, down: isDown });
   }
 
   function release() {
     for (const [key, inputs] of held) {
-      for (const source of inputs) send(key, source, false);
+      for (const source of inputs) send(key, source, false, true);
     }
   }
 
   function controls() {
-    const active = worker !== null;
+    const active = worker !== null || remote !== null;
+    el('sim').dataset.ready = String(running);
     const local = choice.value === 'local';
     el('sim-files').hidden = !local;
     run.disabled = active || (local && !file.files.length);
     stop.disabled = !active;
-    power.disabled = !active && run.disabled;
+    power.disabled = Boolean(remote) || (!active && run.disabled) || el('options').hidden;
     power.setAttribute('aria-pressed', String(active));
     choice.disabled = file.disabled = nor.disabled = active;
-    for (const button of keys.values()) button.disabled = !running;
+    for (const [key, button] of keys) button.disabled = !running || Boolean(remote && key === 18);
   }
 
   function addKeys(container, definitions) {
@@ -108,7 +117,7 @@ export function attachSimulator(el, showStatus) {
         send(key, event.pointerId, true);
       });
       for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-        button.addEventListener(type, event => send(key, event.pointerId, false));
+        button.addEventListener(type, event => send(key, event.pointerId, false, type !== 'pointerup'));
       }
       for (const type of ['keydown', 'keyup']) {
         button.addEventListener(type, event => {
@@ -156,6 +165,7 @@ export function attachSimulator(el, showStatus) {
     release();
     worker?.terminate();
     worker = null;
+    remote = null;
     running = false;
     draw();
     controls();
@@ -163,7 +173,7 @@ export function attachSimulator(el, showStatus) {
   }
 
   async function boot() {
-    if (worker || run.disabled) return;
+    if (worker || remote || run.disabled || el('options').hidden) return;
     const local = choice.value === 'local';
     const image = file.files[0], backing = nor.files[0];
     if (local && (!image || image.size < 8 || image.size > FIRMWARE_LIMIT || (backing && backing.size !== NOR_SIZE))) {
@@ -219,5 +229,13 @@ export function attachSimulator(el, showStatus) {
   document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
   draw();
   controls();
-  return { release };
+  function display(frame, handset) {
+    if (!remote) {
+      remote = handset;
+      running = true;
+      controls();
+    }
+    draw(frame, true);
+  }
+  return { release, display, halt, boot, controls, simulating: () => Boolean(worker) };
 }

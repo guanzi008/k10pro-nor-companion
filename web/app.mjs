@@ -1,208 +1,88 @@
 // SPDX-License-Identifier: MIT
 import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs?v=fff2';
-import { RadioSession } from './protocol/radio.mjs?v=ble-stream1';
-import { attachSimulator } from './sim/panel.mjs';
-import { MobileBluetooth } from './protocol/mobile.mjs';
-import { bindLivePanel } from './radio-panel.mjs';
-import { bindChannels } from './channels-panel.mjs';
-import { bindSatellitePanel } from './satellite-panel.mjs';
+import { RadioSession } from './protocol/radio.mjs?v=panel1';
+import { attachSimulator } from './sim/panel.mjs?v=panel1';
+import { Handset } from './protocol/panel.mjs?v=panel1';
 
 const el = id => document.getElementById(id);
-const mode = el('report-mode');
-const passive = el('passive');
-const usb = el('usb'), ble = el('ble'), disconnect = el('disconnect');
-const radioStatus = el('radio-status'), reportStatus = el('report-status'), reports = el('reports');
-const mobile = MobileBluetooth.available;
-let active, opening, disconnecting = false;
+const usb = el('usb'), ble = el('ble'), disconnect = el('disconnect'), simulation = el('tab-sim');
+let active = null;
 
-function showStatus(element, value, isError = false) {
-  element.textContent = value;
-  element.dataset.error = String(isError);
+function showStatus(element, text, error = false) {
+  element.textContent = text;
+  element.dataset.error = String(error);
+}
+const panel = attachSimulator(el, showStatus);
+const status = (text, error = false) => showStatus(el('sim-status'), text, error);
+
+function select(mode) {
+  for (const button of [usb, ble, simulation]) {
+    button.setAttribute('aria-pressed', String(mode === button.id));
+    button.disabled = button !== simulation && active !== null;
+  }
+  disconnect.hidden = active === null;
+  el('options').hidden = mode !== simulation.id;
+  panel.controls();
+  el('help').textContent = mode === simulation.id
+    ? '用方向键选择，Enter 确认，Esc 返回。'
+    : '点按或长按机身按键。PTT 和电源请用手台操作。';
 }
 
-const livePanel = bindLivePanel(el, showStatus);
-const channelsPanel = bindChannels(el, showStatus, livePanel.safeToEdit);
-const satellitePanel = bindSatellitePanel(el, showStatus, livePanel);
-
-function updateConnection() {
-  usb.disabled = Boolean(active || opening || !navigator.serial);
-  usb.hidden = mobile;
-  ble.disabled = Boolean(active || opening || !(mobile || navigator.bluetooth));
-  disconnect.hidden = !active && !opening;
-  disconnect.disabled = disconnecting;
-  mode.disabled = Boolean(active || opening);
-  passive.disabled = mode.disabled;
-}
-
-function bindConnection(session) {
-  livePanel.bind(session);
-  channelsPanel.bind(session);
-  satellitePanel.bind(session);
-}
-
-function clearConnection() {
-  opening?.abort();
-  opening = null;
-  const old = active;
+function stop(message, error = false) {
+  const previous = active;
   active = null;
-  old?.close();
-  bindConnection(null);
-  updateConnection();
+  previous?.controller.abort();
+  previous?.handset?.close();
+  previous?.session?.close();
+  panel.halt(message, error);
+  select(null);
 }
 
-function filterReport(entry) {
-  const filter = el('report-filter').value;
-  entry.hidden = filter !== 'all' && entry.dataset[filter] !== 'true';
-}
-
-function displayReport(report) {
-  const entry = document.createElement('li');
-  const title = document.createElement('strong');
-  const receivedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-  title.textContent = `${receivedAt} · ${report.type === 'gps' ? '手台定位' : report.source}`;
-  entry.append(title);
-  entry.dataset.message = String(Boolean(report.message));
-  entry.dataset.position = String(Number.isFinite(report.latitude) && Number.isFinite(report.longitude));
-  filterReport(entry);
-  if (report.message || report.info) {
-    const line = document.createElement('span');
-    line.textContent = report.message || report.info;
-    entry.append(line);
-  }
-  if (Number.isFinite(report.latitude) && Number.isFinite(report.longitude)) {
-    const { latitude, longitude } = report;
-    const lat = latitude.toFixed(6), lon = longitude.toFixed(6);
-    const link = document.createElement('a');
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.href = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=15/${lat}/${lon}`;
-    link.textContent = `${lat}, ${lon} · 地图 ↗`;
-    entry.append(link);
-  }
-  if (Number.isFinite(report.altitude)) {
-    const altitude = document.createElement('span');
-    altitude.textContent = `海拔 ${report.altitude.toFixed(1)} m`;
-    entry.append(altitude);
-  }
-  reports.prepend(entry);
-  if (reports.children.length > 100) reports.lastElementChild.remove();
-  el('clear').disabled = false;
-  reportStatus.textContent = '正在接收手台上报';
-}
-
-async function connect(kind) {
-  if (active || opening || disconnecting) return;
-  const operation = new AbortController();
-  opening = operation;
-  updateConnection();
-  showStatus(radioStatus, '选择手台并连接…');
+async function connect(mode) {
+  if (active) return;
+  const wireless = mode === 'ble';
+  const current = {controller: new AbortController()};
+  active = current;
+  panel.halt('请选择手台…');
+  select(mode);
   try {
-    const options = { signal: operation.signal, timeoutMs: 12000 };
-    const transport = kind === 'usb' ? await WebSerialTransport.request(options) : mobile
-      ? await MobileBluetooth.request(options)
-      : await WebBluetoothTransport.request({
-        ...DEFAULT_K8_BLE_PROFILE, writeStrategy: 'chunked', mtuPayload: 20, allowWriteWithoutResponse: true, ...options,
-      });
-    if (opening !== operation) { await transport.close(); return; }
-    const session = new RadioSession(transport, {
-      mode: kind === 'ble' ? mode.value : 'stock',
-      onReport: report => { if (active === session) displayReport(report); },
-      onAudio: (command, data) => { if (active === session) livePanel.onAudio(command, data); },
-      onDisconnect: error => {
-        if (active !== session) return;
-        if (opening === operation && session.identity) opening = null;
-        else if (opening === operation) {
-          clearConnection();
-          showStatus(radioStatus, error.message || '连接已断开', true);
-          return;
-        }
-        clearConnection();
-        showStatus(radioStatus, error.message || '连接已断开', true);
-        reportStatus.textContent = '蓝牙连接后接收手台上报。';
-      },
+    if (wireless && !navigator.bluetooth) throw Error('当前浏览器不支持蓝牙，请使用支持 Web Bluetooth 的 Chrome 或 Edge。');
+    if (!wireless && !navigator.serial) throw Error('USB 连接需要支持 Web Serial 的桌面 Chrome 或 Edge。');
+    const options = { signal: current.controller.signal, timeoutMs: 12000 };
+    const transport = wireless
+      ? await WebBluetoothTransport.request({...DEFAULT_K8_BLE_PROFILE, writeStrategy: 'chunked',
+        mtuPayload: 20, interWriteDelayMs: 15, allowWriteWithoutResponse: true, ...options})
+      : await WebSerialTransport.request(options);
+    if (active !== current) { await transport.close(); return; }
+    const session = current.session = new RadioSession(transport, {
+      onDisconnect(error) { if (active === current) stop(error.message, true); },
     });
-    active = session;
-    if (kind === 'ble' && passive.checked) {
-      showStatus(radioStatus, '已连接蓝牙 · 仅接收上报');
-    } else {
-      const firmware = await session.identify();
-      if (active !== session) return;
-      showStatus(radioStatus, `已连接 · ${firmware} · ${kind === 'usb' ? 'USB' : '蓝牙'}`);
-    }
-    bindConnection(session);
-    if (session.identity && kind === 'ble') livePanel.startPolling();
-    reportStatus.textContent = kind === 'ble' ? `等待 ${mode.selectedOptions[0].textContent} 数据` : '接收手台上报请连接蓝牙。';
+    status('正在识别手台…');
+    const firmware = await session.identify();
+    if (active !== current) return;
+    status('正在同步屏幕…');
+    const handset = current.handset = new Handset(session, pixels => {
+      if (active !== current) return;
+      panel.display(pixels, handset);
+      status(`已连接 · ${firmware} · ${wireless ? '蓝牙' : 'USB'}`);
+    }, status);
+    await handset.run();
   } catch (error) {
-    if (opening === operation) {
-      clearConnection();
-      const message = error.name === 'NotFoundError' ? '已取消连接'
-        : kind === 'usb' && error.code === 'DISCONNECTED' ? '串口已断开，请重新连接手台 USB。' : error.message;
-      showStatus(radioStatus, message, error.name !== 'NotFoundError');
-    }
-  } finally {
-    if (opening === operation) opening = null;
-    updateConnection();
+    if (active !== current) return;
+    const cancelled = error.name === 'NotFoundError';
+    stop(cancelled ? '已取消连接' : error.message, !cancelled);
   }
 }
 
-usb.addEventListener('click', () => connect('usb'));
-ble.addEventListener('click', () => connect('ble'));
-disconnect.addEventListener('click', async () => {
-  if (disconnecting) return;
-  disconnecting = true;
-  updateConnection();
-  try {
-    if (!opening) {
-      const wasTracking = satellitePanel.shutdown();
-      await livePanel.shutdown(wasTracking);
-    }
-  } catch { /* The radio also restores its state on link loss. */ }
-  finally {
-    disconnecting = false;
-    clearConnection();
-    showStatus(radioStatus, '已断开');
-    reportStatus.textContent = '蓝牙连接后接收手台上报。';
-  }
-});
-el('clear').addEventListener('click', () => {
-  reports.replaceChildren();
-  el('clear').disabled = true;
-});
-
-el('report-filter').addEventListener('change', () => [...reports.children].forEach(filterReport));
-globalThis.addEventListener('pagehide', clearConnection);
-
-const tabs = [el('tab-radio'), el('tab-sim')];
-const simulator = mobile ? null : attachSimulator(el, showStatus);
-function selectTab(index) {
-  if (index === 0) simulator?.release();
-  else if (active && !disconnecting) {
-    const tracking = satellitePanel.shutdown();
-    if (tracking) void livePanel.stopTuning().catch(() => {});
-  }
-  tabs.forEach((tab, position) => {
-    const selected = position === index;
-    tab.setAttribute('aria-selected', String(selected));
-    tab.tabIndex = selected ? 0 : -1;
-    el(tab.getAttribute('aria-controls')).hidden = !selected;
-  });
-}
-tabs.forEach((tab, index) => {
-  tab.addEventListener('click', () => selectTab(index));
-  tab.addEventListener('keydown', event => {
-    if (mobile || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const target = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - index;
-    selectTab(target);
-    tabs[target].focus();
-  });
-});
-
-if (mobile) {
-  el('platform').textContent = '在手台开启蓝牙，选择附近的 K10 Pro。';
-  el('app-download').hidden = true;
-  el('tab-sim').hidden = true;
-} else if (!navigator.bluetooth) {
-  el('platform').textContent = navigator.serial ? '本浏览器可以用 USB 数据线连接。蓝牙上报可用手机 App。' : '此浏览器不支持直接连接。可以使用仿真模式或手机 App。';
-}
-updateConnection();
+usb.onclick = () => connect('usb');
+ble.onclick = () => connect('ble');
+disconnect.onclick = () => stop('已断开');
+simulation.onclick = () => {
+  if (!active && panel.simulating()) return;
+  stop('仿真手台已关机');
+  select(simulation.id);
+  panel.boot();
+};
+window.addEventListener('pagehide', () => stop('已断开'));
+select(simulation.id);
+panel.boot();
