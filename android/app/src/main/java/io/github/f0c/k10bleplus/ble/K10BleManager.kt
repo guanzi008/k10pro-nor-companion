@@ -301,6 +301,10 @@ class K10BleManager(private val context: Context) {
 
     fun attemptAutoReconnect() {
         if ((!_autoReconnect.value && !fastReconnect) || userInitiatedDisconnect) return
+        reconnectSavedDevice()
+    }
+
+    fun reconnectSavedDevice() {
         val bt = adapter ?: return
         if (!bt.isEnabled || _state.value.isConnected || gatt != null) return
         val addr = _lastDeviceAddress.value
@@ -308,10 +312,10 @@ class K10BleManager(private val context: Context) {
         try {
             val dev = bt.getRemoteDevice(addr)
             val name = _lastDeviceName.value.ifEmpty { "UV-K10 Pro" }
-            log("Auto-reconnecting to $name ($addr)...")
+            log("Reconnecting to $name ($addr)...")
             connectDevice(dev, name)
         } catch (e: Exception) {
-            log("Auto-reconnect failed: ${e.message}")
+            log("Reconnect failed: ${e.message}")
         }
     }
 

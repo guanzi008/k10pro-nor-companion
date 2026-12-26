@@ -165,8 +165,8 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    if (!state.isConnected) {
-                                        TextButton(onClick = { vm.ble.attemptAutoReconnect() }) {
+                                    if (!state.isConnected && state !is BleConnectionState.Connecting) {
+                                        TextButton(onClick = { vm.ble.reconnectSavedDevice() }) {
                                             Text(stringResource(R.string.reconnect))
                                         }
                                     }
