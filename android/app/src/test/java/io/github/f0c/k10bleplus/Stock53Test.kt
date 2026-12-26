@@ -57,6 +57,38 @@ class Stock53Test {
             .all { modified[it] == settings[it] })
     }
 
+    @Test fun savedDisplayUsesTheTwoSidesAndHandlesReverseAndEmptyChannels() {
+        assertEquals(15L * 64, Stock53.displayAddress(15, 1))
+        assertEquals(0x10000L, Stock53.displayAddress(999, 0))
+        assertEquals(0x10340L, Stock53.displayAddress(1005, 1))
+        assertNull(Stock53.displayAddress(1006, 0))
+        assertNull(Stock53.displayAddress(65535, 1))
+        val record = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN)
+        record.putInt(0, 43500000)
+        record.putInt(4, 500000)
+        record.put(12, 2)
+        record.put(18, 1)
+        assertEquals(43000000L, Stock53.savedDisplayChannel(0, record.array(), 5)!!.rxFreq10Hz)
+        assertNull(Stock53.savedDisplayChannel(0, record.array(), 255))
+        assertNull(Stock53.savedDisplayChannel(0, ByteArray(64), 5))
+    }
+
+    @Test fun compactFrequenciesNeedOneActiveSideAndValidUnits() {
+        val data = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+        data.putInt(0, 43500000)
+        data.putInt(4, 14537500 or 0xC0000000.toInt())
+        val result = Stock53.frequencies(data.array())!!
+        assertTrue(result.mainB)
+        assertEquals(listOf(43500000L, 14537500L), result.sides.map { it.rxFreq10Hz })
+        assertEquals(999, result.sides[1].index)
+        assertEquals(-1, result.sides[0].index)
+        assertNull(Stock53.frequencies(data.array().copyOf(7)))
+        data.putInt(0, 43500000 or Int.MIN_VALUE)
+        assertNull(Stock53.frequencies(data.array()))
+        data.putInt(0, 0x12345678)
+        assertNull(Stock53.frequencies(data.array()))
+    }
+
     @Test fun liveStatusParsesBothVfosAndStockCoordinates() {
         val data = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
         data.put(0, 1); data.put(1, 1); data.put(2, 7); data.put(3, 15)

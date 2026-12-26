@@ -7,6 +7,7 @@ import io.github.f0c.k10bleplus.protocol.K10AudioReply
 import io.github.f0c.k10bleplus.protocol.K10Protocol
 import io.github.f0c.k10bleplus.protocol.Stock53
 import io.github.f0c.k10bleplus.protocol.readCString
+import io.github.f0c.k10bleplus.protocol.readU16LE
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -62,7 +63,24 @@ class Stock53ArmTest {
                         assertEquals(52, identity.size)
                         assertEquals("8.01.53", identity.readCString(0, 16))
                         val initial = status()
+                        fun compact(): Stock53.FrequencyPair {
+                            val token = ByteArray(4) { (K10Protocol.DEFAULT_SESSION_ID ushr (8 * it)).toByte() }
+                            val request = K10Protocol.packFrame(Stock53.CMD_FREQUENCIES, token)
+                            return Stock53.frequencies(command(request, Stock53.CMD_FREQUENCIES + 1))!!
+                        }
+                        assertEquals(initial.sides.map { it.rxFreq10Hz }, compact().sides.map { it.rxFreq10Hz })
                         assertEquals("本地中继", initial.sides[0].name)
+                        assertEquals(listOf(43500000L, 14537500L), initial.sides.map { it.rxFreq10Hz })
+                        fun readSaved(address: Long, size: Int) =
+                            command(K10Protocol.makeReadFlash(address, size), K10Protocol.REP_READ_FLASH)
+                                .copyOfRange(8, 8 + size)
+                        val indices = readSaved(Stock53.DISPLAY_BASE, 4)
+                        for (side in 0..1) {
+                            val index = indices.readU16LE(2 * side)
+                            val attr = readSaved(Stock53.ATTRIBUTE_BASE + index, 1).single().toInt() and 255
+                            val raw = readSaved(Stock53.displayAddress(index, side)!!, 64)
+                            assertEquals(initial.sides[side].rxFreq10Hz, Stock53.savedDisplayChannel(index, raw, attr)!!.rxFreq10Hz)
+                        }
                         assertEquals(31.205555, initial.gps!!.latitude, 0.00001)
                         assertEquals(19, initial.gps.altitude)
                         assertEquals(0, command(K10Protocol.makeLiveTune(145525000, vfo = 1),
@@ -70,6 +88,7 @@ class Stock53ArmTest {
                         assertEquals(0, command(K10Protocol.packFrame(Stock53.CMD_KEEP_TUNE),
                             Stock53.CMD_KEEP_TUNE + 1)[0].toInt())
                         assertEquals(14552500L, status().sides[1].rxFreq10Hz)
+                        assertEquals(14552500L, compact().sides[1].rxFreq10Hz)
                         assertEquals(0, command(K10Protocol.makeReloadConfig(), K10Protocol.REP_RELOAD_CFG)[0].toInt())
                         assertEquals(initial.sides[1].rxFreq10Hz, status().sides[1].rxFreq10Hz)
 

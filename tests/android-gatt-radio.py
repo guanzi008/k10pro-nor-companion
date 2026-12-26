@@ -50,7 +50,26 @@ class Android:
         self.run("shell", "input", "tap", str((x0 + x1) // 2), str((y0 + y1) // 2))
 
 
-def exercise(android, apk, address, variant, mtu, write_without_response, missing_hello):
+def check_display(android, saved=False, compact=False):
+    if compact:
+        android.find("实时频率 · 等待完整状态", timeout=20)
+    elif saved:
+        android.find("已保存频率 · 等待实时同步", timeout=20)
+    else:
+        android.find("CH-001", prefix=True)
+    for frequency in ("435.00000", "145.37500"):
+        android.find(frequency)
+    android.run("shell", "uiautomator", "dump", UI_DUMP)
+    screen = ElementTree.fromstring(android.run("exec-out", "cat", UI_DUMP))
+    labels = [node.get("text") for node in screen.iter("node")]
+    assert "144.64000" not in labels and "---.-----" not in labels, labels
+    assert ("已保存频率 · 等待实时同步" in labels) == saved, labels
+    assert ("实时频率 · 等待完整状态" in labels) == compact, labels
+    assert "435.00000" in labels and "145.37500" in labels, labels
+    print("A 435.00000 B 145.37500", "saved" if saved else "compact" if compact else "live", flush=True)
+
+
+def exercise(android, apk, address, variant, mtu, write_without_response, missing_hello, saved_only, compact_only):
     android.run("shell", "am", "force-stop", PACKAGE)
     android.run("install", "-r", "-g", str(apk))
     android.run("shell", "am", "start", "-W", "-n", ACTIVITY)
@@ -64,12 +83,16 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             android.tap("Scan")
             android.tap(address)
         android.find(identity)
-        android.find("工作台实时状态已同步", timeout=15, contains=True)
+        if not saved_only and not compact_only:
+            android.find("工作台实时状态已同步", timeout=24, contains=True)
         if missing_hello:
             print(f"{variant}: lost FFF3 HELLO recovered without a manual reconnect", flush=True)
         mode = "write without response" if write_without_response else "write with response"
         print(f"{variant}: Android GATT handshake at MTU {mtu}, {mode}", flush=True)
         android.tap("Done & Return")
+        check_display(android, saved_only, compact_only)
+        if saved_only or compact_only:
+            return
         android.tap("Channels")
         android.tap("64")
         android.tap("Read Radio")
@@ -93,7 +116,9 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.find("Not Connected")
         android.tap("Reconnect")
         android.find(identity)
+        android.find("工作台实时状态已同步", timeout=24, contains=True)
         android.tap("Done & Return")
+        check_display(android)
         android.tap("Channels")
         android.tap("Read Radio")
         android.find("已读到 ", prefix=True)
@@ -103,7 +128,7 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.run("shell", "am", "force-stop", PACKAGE)
 
 
-async def serve(radio, board, incoming, notify, payload, missing_hello, missing_status):
+async def serve(radio, board, incoming, notify, payload, missing_hello, missing_status, saved_only):
     while True:
         request, link = await incoming.get()
         board.stdin.write((request + "\n").encode())
@@ -116,9 +141,14 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
             missing_hello = False
             continue
         if reply.startswith(b"abcd6400b107") and missing_status:
-            print("Dropping first real-time status response", flush=True)
-            missing_status = False
+            print("Dropping real-time status response", flush=True)
+            missing_status -= 1
             continue
+        if reply.startswith(b"abcd0c00db07"):
+            assert len(reply) == 40  # 20 B on the wire
+            print("Single notification for both VFOs", flush=True)
+            if saved_only:
+                continue
         if reply != b"-" and link is not None:
             data = bytes.fromhex(reply.decode())
             for start in range(0, len(data), payload):
@@ -165,10 +195,11 @@ async def run(args):
                 (AdvertisingData.COMPLETE_LOCAL_NAME, name.encode()),
             ])))
             bridge = asyncio.create_task(serve(radio, board, incoming, notify, payload, args.drop_first_hello,
-                                               args.drop_first_status))
+                                               100 if args.saved_only or args.compact_only else args.drop_status,
+                                               args.saved_only))
             test = asyncio.create_task(asyncio.to_thread(
                 exercise, android, args.apk, address, args.variant, args.mtu,
-                args.without_response, args.drop_first_hello))
+                args.without_response, args.drop_first_hello, args.saved_only, args.compact_only))
             try:
                 done, _ = await asyncio.wait((bridge, test), return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
@@ -192,7 +223,11 @@ if __name__ == "__main__":
     parser.add_argument("--mtu", type=int, choices=(23, 247), default=247)
     parser.add_argument("--without-response", action="store_true")
     parser.add_argument("--drop-first-hello", action="store_true")
-    parser.add_argument("--drop-first-status", action="store_true")
+    parser.add_argument("--drop-first-status", dest="drop_status", action="store_const", const=1, default=0)
+    parser.add_argument("--drop-status", type=int, choices=range(4), default=0)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--saved-only", action="store_true")
+    mode.add_argument("--compact-only", action="store_true")
     options = parser.parse_args()
     if not re.fullmatch(r"emulator-\d+", options.serial):
         parser.error("--serial must identify the Android test emulator")
