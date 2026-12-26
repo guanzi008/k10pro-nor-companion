@@ -71,16 +71,24 @@ await page.exposeFunction('writeRadio', async data => {
 await page.addInitScript(({withoutResponse, serial}) => {
   if (serial) {
     let controller;
+    globalThis.serialTest = {choosers:0, opens:0, closes:0, failures:2};
     const port = {
       async open() {
-        this.readable = new ReadableStream({start(c) { controller = c; }});
+        serialTest.opens++;
+        if (serialTest.failures-- > 0)
+          throw new DOMException("Failed to execute 'open' on 'SerialPort': Failed to open serial port.", 'NetworkError');
+        this.readable = new ReadableStream({start(c) { controller = c; }, cancel() { controller = null; }});
         this.writable = new WritableStream({write(bytes) { return globalThis.writeRadio([...bytes]); }});
       },
       async setSignals() { throw new DOMException('No control lines', 'NetworkError'); },
-      async close() { controller = null; },
+      async close() {
+        await new Promise(resolve => setTimeout(resolve, 300));
+        serialTest.closes++;
+        controller = null;
+      },
     };
     globalThis.queueRadio = data => controller?.enqueue(Uint8Array.from(data));
-    Object.defineProperty(navigator, 'serial', {value: {requestPort: async () => port}});
+    Object.defineProperty(navigator, 'serial', {value: {requestPort: async () => { serialTest.choosers++; return port; }}});
     return;
   }
   const rx = new EventTarget(), tx = {};
@@ -123,15 +131,31 @@ try {
   }
   await page.click(button);
   await connected();
+  if (serial) {
+    const state = await page.evaluate(() => serialTest);
+    assert.deepEqual([state.choosers, state.opens, state.closes], [1, 3, 0]);
+  }
   assert.equal(dropHello, false);
   assert.equal(dropPage, false);
   assert.ok(await key(18).isDisabled());
   assert.ok(await page.locator('#sim-power').isDisabled());
   assert.equal(await page.locator('#vfo-a, #radio, #channel-form').count(), 0);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const hasHeader = () => page.locator('#lcd').evaluate(canvas => {
+    const ctx = canvas.getContext('2d');
+    return [[0,96],[110,18]].every(([x,w]) => ctx.getImageData(x,0,w,8).data.some((v,i)=>i%4===0 && v<40));
+  });
+  assert.ok(await hasHeader(), 'title and battery visible on the first live frame');
+  const capture = async label => {
+    const folder = process.env.K10_SCREENSHOTS;
+    if (folder) await page.screenshot({path:resolve(folder,variant+'-'+label+'.png'),fullPage:true});
+  };
+  await capture('home');
   const home = await image();
   await fixture.send('local-menu');
   await waitForImage(home);
+  assert.ok(await hasHeader(), 'menu redraw keeps title and battery');
+  await capture('menu');
   const menu = await image();
   await key(10).click();
   await page.waitForTimeout(250);
@@ -143,6 +167,8 @@ try {
   await fixture.send('wait-key');
   await waitForImage(next);
   await page.waitForTimeout(230);
+  assert.ok(await hasHeader(), 'return to home keeps title and battery');
+  await capture('return');
   const returned = await image();
   await key(9).click({delay:1050});
   await page.waitForTimeout(220);
@@ -150,9 +176,21 @@ try {
   await waitForImage(returned);
   await page.waitForTimeout(350);
   await page.click('#disconnect');
+  if (serial) {
+    assert.ok(await page.locator('#usb').isDisabled());
+    await page.waitForFunction(() => serialTest.closes === 1);
+  }
   await page.waitForFunction(() => document.getElementById('sim-status').textContent === '已断开');
   assert.ok(await key(2).isDisabled());
-  if (!serial) {
+  if (serial) {
+    const before = writes;
+    await page.evaluate(() => { serialTest.failures = 3; });
+    await page.click(button);
+    await page.waitForFunction(() => document.querySelector('#sim-status').textContent.includes('无法打开 USB 串口'));
+    assert.ok((await page.innerText('#sim-status')).includes('插件中心'));
+    assert.equal(await page.evaluate(() => serialTest.closes), 1);
+    assert.equal(writes,before);
+  } else {
     await fixture.send('disconnect');
     await fixture.send('reconnect');
     dropWrite = 2;

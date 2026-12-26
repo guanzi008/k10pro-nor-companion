@@ -118,8 +118,9 @@ for pc, hook in ((SI_TX, si_send), (SI_RX, si_receive), (0x0801D890, board.delay
 board.put_u32(0x40002804, 1 << 5)
 
 if "--panel" in sys.argv:
-    board.run(0x08015890, max_instructions=550000)
+    board.put(0x200000b3, 4)  # stock battery icon
     board.run(0x0801734c, max_instructions=550000)
+    board.run(0x08015890, max_instructions=550000)  # redraw only lower seven pages
     if "--serial" in sys.argv:
         port = attach_usb(sys.argv[1], board)
 
