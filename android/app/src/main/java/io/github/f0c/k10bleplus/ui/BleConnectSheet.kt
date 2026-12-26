@@ -56,7 +56,7 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val state by vm.ble.state.collectAsState()
     val devices by vm.ble.discoveredDevices.collectAsState()
-    val mtu by vm.ble.mtuSize.collectAsState()
+    val payloadSize by vm.ble.mtuSize.collectAsState()
     val fw by vm.ble.firmwareVersion.collectAsState()
     val autoReconnect by vm.ble.autoReconnect.collectAsState()
     val showAll by vm.ble.showAllDevices.collectAsState()
@@ -110,7 +110,7 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                                     if (state.isConnected) {
                                         Text(
                                             if (fw.isEmpty()) stringResource(R.string.ble_handshaking)
-                                            else "$fw · MTU $mtu B",
+                                            else "$fw · ATT MTU ${payloadSize + 3} · $payloadSize B",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

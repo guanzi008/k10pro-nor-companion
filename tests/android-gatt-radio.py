@@ -57,7 +57,7 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
     try:
         android.tap("BLE")
         # Scan for this variant if the app has not already reconnected to it.
-        identity = f"8.01.53 · MTU {mtu - 3} B"
+        identity = f"8.01.53 · ATT MTU {mtu} · {mtu - 3} B"
         failed = "固件握手失败 · FFF2 写入完成，FFF3 未收到有效的固件握手回复"
         expected = failed if missing_hello else identity
         try:
