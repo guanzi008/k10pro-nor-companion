@@ -134,17 +134,18 @@ fun RadioHomeScreen(vm: RadioViewModel) {
     val gps by vm.radioGps.collectAsState()
     val ready by vm.liveReady.collectAsState()
     var tuneSide by remember { mutableStateOf(255) }
-    val currentTune by vm.currentTuneMHz.collectAsState()
+    val selected = if (tuneSide == 1 || (tuneSide == 255 && settings.mainVfoB)) vfoB else vfoA
+    val currentTune = selected?.channel?.takeUnless { it.isEmpty }?.rxFreqMHz
     val isBusy by vm.isBusy.collectAsState()
     val packets by vm.packets.collectAsState()
 
-    var freqInput by remember { mutableStateOf(String.format(Locale.US, "%.5f", currentTune)) }
+    var freqInput by remember { mutableStateOf("") }
     var stepKHz by remember { mutableDoubleStateOf(12.5) }
     var stepMenuExpanded by remember { mutableStateOf(false) }
     val stepOptions = listOf(2.5, 5.0, 6.25, 10.0, 12.5, 25.0, 50.0)
 
-    LaunchedEffect(currentTune) {
-        freqInput = String.format(Locale.US, "%.5f", currentTune)
+    LaunchedEffect(currentTune, ready, tuneSide) {
+        freqInput = currentTune?.let { String.format(Locale.US, "%.5f", it) }.orEmpty()
     }
 
     val stepLabel = if (stepKHz % 1.0 == 0.0) String.format(Locale.US, "%.0f kHz", stepKHz)
@@ -272,6 +273,10 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                         }
                     }
 
+                    if (!ready && (vfoA != null || vfoB != null)) {
+                        Text(if (vfoA?.frequencyOnly == true) "实时频率 · 等待完整状态" else "已保存频率 · 等待实时同步",
+                            style = MaterialTheme.typography.labelSmall)
+                    }
                     // VFO A & VFO B
                     VfoBandRow("A", !settings.mainVfoB, vfoA, rssiA, vm.sMeterFromDbm(rssiA), stepLabel)
                     VfoBandRow("B", settings.mainVfoB, vfoB, rssiB, vm.sMeterFromDbm(rssiB), stepLabel)
@@ -286,6 +291,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = freqInput,
+                            enabled = ready && !isBusy,
                             onValueChange = { freqInput = it },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -309,8 +315,6 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                             listOf(255 to stringResource(R.string.stock_tune_current), 0 to "A", 1 to "B").forEach { (value, title) ->
                                 FilterChip(selected = tuneSide == value, onClick = {
                                     tuneSide = value
-                                    val ch = if (value == 1 || (value == 255 && settings.mainVfoB)) vfoB?.channel else vfoA?.channel
-                                    if (ch != null) freqInput = String.format(Locale.US, "%.5f", ch.rxFreqMHz)
                                 }, label = { Text(title) })
                             }
                         }
@@ -319,7 +323,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
-                                val base = freqInput.toDoubleOrNull() ?: currentTune
+                                val base = freqInput.toDoubleOrNull() ?: currentTune ?: return@OutlinedButton
                                 val next = max(25.0, base - stepKHz / 1000.0)
                                 freqInput = String.format(Locale.US, "%.5f", next)
                                 vm.liveTune(next, noAck = true, side = tuneSide)
@@ -358,7 +362,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
 
                         OutlinedButton(
                             onClick = {
-                                val base = freqInput.toDoubleOrNull() ?: currentTune
+                                val base = freqInput.toDoubleOrNull() ?: currentTune ?: return@OutlinedButton
                                 val next = min(580.0, base + stepKHz / 1000.0)
                                 freqInput = String.format(Locale.US, "%.5f", next)
                                 vm.liveTune(next, noAck = true, side = tuneSide)
@@ -517,9 +521,9 @@ private fun VfoBandRow(
 ) {
     val ch = vfoState?.channel
     val isVfo = vfoState?.isVfoMode ?: true
-    val freqMHz = ch?.rxFreqMHz?.takeIf { it > 18.0 }
+    val freqMHz = ch?.takeUnless { it.isEmpty }?.rxFreqMHz
     val modeBadge = if (isVfo) "VFO" else "MR"
-    val chTitle = if (ch != null && !isVfo) {
+    val chTitle = if (ch != null && !isVfo && ch.index >= 0) {
         val num = String.format(Locale.US, "CH-%03d", ch.index + 1)
         if (ch.name.isEmpty()) num else "$num · ${ch.name}"
     } else ""
@@ -548,7 +552,7 @@ private fun VfoBandRow(
                     Text(chTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
                 Spacer(Modifier.weight(1f))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (vfoState?.frequencyOnly != true) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     MiniTag(ch?.txPower?.shortLabel ?: "H", K10Orange)
                     MiniTag(ch?.modulation?.label ?: "FM", K10Blue)
                     MiniTag(ch?.bandwidth?.shortLabel ?: "25k", Color.Gray)
@@ -566,7 +570,7 @@ private fun VfoBandRow(
                 Spacer(Modifier.width(4.dp))
                 Text("MHz", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.weight(1f))
-                Column(horizontalAlignment = Alignment.End) {
+                if (vfoState?.frequencyOnly != true) Column(horizontalAlignment = Alignment.End) {
                     Text(
                         ch?.formattedStep ?: fallbackStep,
                         style = MaterialTheme.typography.labelSmall,

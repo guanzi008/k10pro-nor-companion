@@ -645,14 +645,15 @@ class K10BleManager(private val context: Context) {
     suspend fun sendCommand(
         frame: ByteArray,
         expectReply: Int,
-        timeoutMs: Long = 3500L
+        timeoutMs: Long = 3500L,
+        retryInitialStatus: Boolean = false
     ): K10Protocol.DecodedFrame = cmdMutex.withLock {
         if (!_state.value.isConnected || writeChar == null) {
             throw IllegalStateException("Not connected to UV-K10 Pro")
         }
         val connection = checkNotNull(gatt)
         val hello = expectReply == K10Protocol.REP_HANDSHAKE
-        val initialStatus = expectReply == Stock53.CMD_STATUS + 1 && !workbenchReady
+        val initialStatus = retryInitialStatus && expectReply == Stock53.CMD_STATUS + 1 && !workbenchReady
         // Only repeat a HELLO with the same session ID or the first read-only
         // status request. A lost write acknowledgement is ambiguous.
         val attempts = when {
@@ -683,10 +684,13 @@ class K10BleManager(private val context: Context) {
                 val bytes = _rxBytes.value - before
                 val stage = if (hello) "固件握手" else "实时状态"
                 log("$stage $attempt/$attempts · FFF2 写入完成，FFF3 收到 ${bytes} B")
-                if (attempt < attempts) parser.reset()
+                parser.reset()
             }
             if (hello) throw IllegalStateException("已尝试三次握手，未收到有效的 FFF3 回复")
             throw IllegalStateException("手台未返回实时状态，请核对工作台固件和配套 NOR 资源")
+        } catch (e: TimeoutCancellationException) {
+            if (gatt === connection) parser.reset()
+            throw e
         } finally {
             if (pendingDeferred === deferred) {
                 pendingDeferred = null
@@ -739,10 +743,20 @@ class K10BleManager(private val context: Context) {
         return fw
     }
 
-    suspend fun readLiveStatus(): Stock53.LiveStatus {
+    suspend fun readFrequencies(): Stock53.FrequencyPair {
         checkAccess()
-        val rep = sendCommand(K10Protocol.packFrame(Stock53.CMD_STATUS), Stock53.CMD_STATUS + 1, 1900L)
+        val token = ByteArray(4) { (sessionId ushr (8 * it)).toByte() }
+        val request = K10Protocol.packFrame(Stock53.CMD_FREQUENCIES, token)
+        val reply = sendCommand(request, Stock53.CMD_FREQUENCIES + 1, 1100L)
+        return checkNotNull(Stock53.frequencies(reply.body)) { "手台频率数据无效" }
+    }
+
+    suspend fun readLiveStatus(initial: Boolean = false): Stock53.LiveStatus {
+        checkAccess()
+        val rep = sendCommand(K10Protocol.packFrame(Stock53.CMD_STATUS), Stock53.CMD_STATUS + 1,
+            if (initial || workbenchReady) 1900L else 1200L, retryInitialStatus = initial)
         val status = checkNotNull(Stock53.liveStatus(rep.body)) { "工作台实时状态格式不符" }
+        check(status.sides.any { !it.isEmpty }) { "手台还没有返回 A/B 频率" }
         if (!workbenchReady) log("工作台实时状态已同步 · A/B 收发频率、电量和信号")
         if (lastStockStatus?.reportMode != status.reportMode) reports.reset()
         lastStockStatus = status

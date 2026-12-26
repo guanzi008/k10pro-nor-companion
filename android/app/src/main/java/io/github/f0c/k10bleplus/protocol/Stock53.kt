@@ -9,10 +9,12 @@ object Stock53 {
     const val CHANNEL_COUNT = 999
     const val CHANNEL_BYTES = 64
     const val ATTRIBUTE_BASE = 0x11000L
+    const val DISPLAY_BASE = 0x15000L
     const val SETTINGS_BASE = 0x13000L
     const val SETTINGS_BYTES = 0x128
     const val BAND_HEADER = 0x19000L
     const val CMD_STATUS = 0x07B0
+    const val CMD_FREQUENCIES = 0x07DA
     const val CMD_KEEP_TUNE = 0x07B4
     const val CMD_SHORTWAVE = 0x07D6
 
@@ -154,6 +156,44 @@ object Stock53 {
     }
 
     data class Gps(val latitude: Double, val longitude: Double, val altitude: Int?)
+
+    // CPS bookmarks describe the last saved MR/VFO selection, not live RAM.
+    fun displayAddress(index: Int, side: Int): Long? {
+        require(side in 0..1)
+        return when (index) {
+            in 0 until CHANNEL_COUNT -> channelAddress(index)
+            in CHANNEL_COUNT until CHANNEL_COUNT + 7 ->
+                0x10000L + ((index - CHANNEL_COUNT) * 2 + side) * CHANNEL_BYTES
+            else -> null // Weather and unused slots are not VFO records.
+        }
+    }
+
+    fun savedDisplayChannel(index: Int, record: ByteArray, attribute: Int): K10Channel? {
+        val ch = ChannelRecord(record, attribute).decode(index)
+        if (ch.isEmpty) return null
+        val frequency = ch.rxFreq10Hz + if (!ch.freqReverse) 0L else when (ch.offsetDir) {
+            K10OffsetDirection.PLUS -> ch.txOffset10Hz
+            K10OffsetDirection.MINUS -> -ch.txOffset10Hz
+            else -> 0L
+        }
+        if (frequency !in 2_500_000L..58_000_000L) return null
+        return ch.copy(rxFreq10Hz = frequency, name = if (index < CHANNEL_COUNT) ch.name else "")
+    }
+
+    data class FrequencyPair(val mainB: Boolean, val sides: List<K10Channel>)
+
+    fun frequencies(body: ByteArray): FrequencyPair? {
+        if (body.size != 8) return null
+        val words = listOf(body.readU32LE(0), body.readU32LE(4))
+        if ((words[0] xor words[1]) and 0x80000000L == 0L) return null
+        val sides = words.map { word ->
+            val frequency = word and 0x3fffffffL
+            if (frequency != 0L && frequency !in 2_500_000L..58_000_000L) return null
+            K10Channel(index = if (word and 0x40000000L != 0L) CHANNEL_COUNT else -1,
+                rxFreq10Hz = frequency)
+        }
+        return if (sides.all { it.isEmpty }) null else FrequencyPair(words[1] and 0x80000000L != 0L, sides)
+    }
 
     data class LiveStatus(
         val activeSide: Int, val receiveSide: Int, val reportMode: Int, val control: Int,

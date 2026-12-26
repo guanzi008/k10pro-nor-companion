@@ -29,6 +29,7 @@ import io.github.f0c.k10bleplus.sat.AmateurSatellite
 import io.github.f0c.k10bleplus.sat.SatelliteEngine
 import io.github.f0c.k10bleplus.sat.SatellitePass
 import io.github.f0c.k10bleplus.sat.SatelliteTracker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -51,7 +52,8 @@ import kotlin.math.roundToLong
 
 data class VfoLiveState(
     val isVfoMode: Boolean = true,
-    val channel: K10Channel? = null
+    val channel: K10Channel? = null,
+    val frequencyOnly: Boolean = false
 )
 
 /** Neighbouring slots in one piece each, for block writes. */
@@ -111,10 +113,6 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private var batteryCalibration: Int? = null
     private val _batteryVoltage = MutableStateFlow<Double?>(null)
     val batteryVoltage = _batteryVoltage.asStateFlow()
-
-
-    private val _currentTuneMHz = MutableStateFlow(144.64000)
-    val currentTuneMHz: StateFlow<Double> = _currentTuneMHz.asStateFlow()
 
     // Channels & Settings
     private val _channels = MutableStateFlow<List<K10Channel>>(emptyList())
@@ -212,6 +210,14 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     val phoneAlt: StateFlow<Double> = _phoneAlt.asStateFlow()
 
     private var pollingJob: Job? = null
+    private var connectionJob: Job? = null
+    private var refreshing = false
+    private var nextLiveProbe = 0L
+    private var nextFrequencyProbe = 0L
+    private var liveFailures = 0
+    private var lastLiveError: String? = null
+    private var connectionGeneration = 0
+
     private var tuningJob: Job? = null
     private val _liveReady = MutableStateFlow(false)
     val liveReady = _liveReady.asStateFlow()
@@ -270,9 +276,18 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         }
         ble.onRadioPosition = { fix -> viewModelScope.launch { updateRadioGps(fix) } }
         ble.onConnectedReady = {
-            viewModelScope.launch { onRadioConnected() }
+            connectionJob?.cancel()
+            connectionGeneration++
+            connectionJob = viewModelScope.launch { onRadioConnected() }
         }
         ble.onDisconnected = {
+            connectionGeneration++
+            connectionJob?.cancel()
+            connectionJob = null
+            nextLiveProbe = 0L
+            liveFailures = 0
+            nextFrequencyProbe = 0L
+            lastLiveError = null
             audio.resetSession()
             _liveReady.value = false
             _radioGps.value = null
@@ -404,18 +419,22 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         try {
-            applyLiveStatus(ble.readLiveStatus())
-            _liveReady.value = true
+            applyLiveStatus(ble.readLiveStatus(initial = true))
+        } catch (e: CancellationException) {
+            if (e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+            initialStatusMissing()
         } catch (e: Exception) {
-            _statusBanner.value = "读取工作台状态失败 · ${e.message}"
+            if (!ble.canReadStock) return
+            appendLog("首次实时状态读取失败 · ${e.message}")
+            initialStatusMissing()
         }
+        if (!_liveReady.value && ble.canReadStock) readFrequencyFallback()
         audio.setBoosting(false)
         if (audio.boost.value) audio.setHooked(ble.requestConnectionPriority(high = true))
         batteryCalibration = runCatching { ble.readFlash(0x020118, 12).readU16LE(6) }
             .getOrNull()?.takeIf { it in 1000..4095 }
         _batteryVoltage.value = batteryCalibration?.let { _batteryAdc.value * 7.6 / it }
         readRadioSettingsInternal(silent = true)
-        if (!liveReady.value) refreshTelemetryOnce()
         if (liveReady.value && audio.wanted.value && _reportMode.value in 0..1) startAudioStreamNow()
     }
 
@@ -569,28 +588,103 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshTelemetry() {
-        viewModelScope.launch { refreshTelemetryOnce() }
+    private fun initialStatusMissing() {
+        nextLiveProbe = android.os.SystemClock.elapsedRealtime() + 2500L
+        lastLiveError = "未收到实时频率，正在重试。请确认已安装工作台固件和配套资源。"
+        _statusBanner.value = lastLiveError
     }
 
-    private suspend fun refreshTelemetryOnce() {
-        if (!ble.canReadStock) return
+    private suspend fun readFrequencyFallback() {
+        val generation = connectionGeneration
         try {
-            if (_liveReady.value) {
-                applyLiveStatus(ble.readLiveStatus())
-            } else {
-                val rssi = ble.readRssi()
-                val sideB = _stockSettings.value.mainVfoB && !_stockSettings.value.dualWatch
-                val dbm = rssi.rssi.takeIf { it > 0 }?.let { it / 2 - 160 }
-                _rssiDbmA.value = dbm.takeIf { !sideB && !_stockSettings.value.dualWatch }
-                _rssiDbmB.value = dbm.takeIf { sideB }
-                _noiseLevel.value = rssi.noise
-                _glitchLevel.value = rssi.glitch
-                _batteryAdc.value = ble.readBatteryRaw()
-                _batteryVoltage.value = batteryCalibration?.let { _batteryAdc.value * 7.6 / it }
+            val pair = ble.readFrequencies()
+            if (generation != connectionGeneration || !ble.canReadStock || _liveReady.value) return
+            _stockSettings.value = _stockSettings.value.copy(mainVfoB = pair.mainB)
+            val rows = pair.sides.map { VfoLiveState(it.index == Stock53.CHANNEL_COUNT, it, frequencyOnly = true) }
+            _vfoA.value = rows[0]
+            _vfoB.value = rows[1]
+            if (_statusBanner.value == lastLiveError) _statusBanner.value = null
+            nextFrequencyProbe = 0L
+        } catch (e: Exception) {
+            if (generation != connectionGeneration || !ble.canReadStock) return
+            nextFrequencyProbe = android.os.SystemClock.elapsedRealtime() + 10000L
+            if (_vfoA.value?.frequencyOnly == true) {
+                _vfoA.value = null
+                _vfoB.value = null
+            }
+            readSavedDisplay()
+        }
+    }
+
+    private suspend fun readSavedDisplay() {
+        val generation = connectionGeneration
+        try {
+            val selection = ble.readFlash(Stock53.DISPLAY_BASE, 4)
+            for (side in 0..1) {
+                val index = selection.readU16LE(side * 2)
+                val address = Stock53.displayAddress(index, side) ?: continue
+                val attribute = if (index < Stock53.CHANNEL_COUNT)
+                    ble.readFlash(Stock53.ATTRIBUTE_BASE + index, 1).single().toInt() and 255 else 0
+                if (attribute == 255) continue
+                val record = ble.readFlash(address, Stock53.CHANNEL_BYTES)
+                val channel = Stock53.savedDisplayChannel(index, record, attribute) ?: continue
+                if (generation != connectionGeneration || !ble.canReadStock || _liveReady.value) return
+                val row = VfoLiveState(index >= Stock53.CHANNEL_COUNT, channel)
+                if (side == 0) _vfoA.value = row else _vfoB.value = row
             }
         } catch (e: Exception) {
+            appendLog("读取已保存频率失败 · ${e.message}")
+        }
+    }
+
+    fun refreshTelemetry() {
+        viewModelScope.launch { refreshTelemetryOnce(manual = true) }
+    }
+
+    private suspend fun refreshTelemetryOnce(manual: Boolean = false) {
+        if (!ble.canReadStock || refreshing || connectionJob?.isActive == true || _isBusy.value) return
+        val generation = connectionGeneration
+        refreshing = true
+        try {
+            if (_liveReady.value || manual || android.os.SystemClock.elapsedRealtime() >= nextLiveProbe) {
+                try {
+                    val status = ble.readLiveStatus()
+                    if (generation != connectionGeneration || !ble.canReadStock) return
+                    val recovered = !_liveReady.value
+                    applyLiveStatus(status)
+                    if (recovered && audio.wanted.value && _reportMode.value in 0..1) startAudioStreamNow()
+                    return
+                } catch (e: Exception) {
+                    if (generation != connectionGeneration || !ble.canReadStock) return
+                    // Keep the previous display for one missed response. After
+                    // consecutive misses, reacquire both sides independently.
+                    if (_liveReady.value) {
+                        if (++liveFailures < 2) throw e
+                        _liveReady.value = false
+                        _vfoA.value = null
+                        _vfoB.value = null
+                        nextFrequencyProbe = 0L
+                        initialStatusMissing()
+                    }
+                    nextLiveProbe = android.os.SystemClock.elapsedRealtime() + 10000L
+                    appendLog("尚未收到实时频率，稍后重试")
+                }
+            }
+            if (manual || android.os.SystemClock.elapsedRealtime() >= nextFrequencyProbe) readFrequencyFallback()
+            if (generation != connectionGeneration || !ble.canReadStock) return
+            val rssi = ble.readRssi()
+            val sideB = _stockSettings.value.mainVfoB && !_stockSettings.value.dualWatch
+            val dbm = rssi.rssi.takeIf { it > 0 }?.let { it / 2 - 160 }
+            _rssiDbmA.value = dbm.takeIf { !sideB && !_stockSettings.value.dualWatch }
+            _rssiDbmB.value = dbm.takeIf { sideB }
+            _noiseLevel.value = rssi.noise
+            _glitchLevel.value = rssi.glitch
+            _batteryAdc.value = ble.readBatteryRaw()
+            _batteryVoltage.value = batteryCalibration?.let { _batteryAdc.value * 7.6 / it }
+        } catch (e: Exception) {
             appendLog("读取手台状态失败 · ${e.message}")
+        } finally {
+            refreshing = false
         }
     }
 
@@ -603,8 +697,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         val b = status.sides[1]
         _vfoA.value = VfoLiveState(a.index >= Stock53.CHANNEL_COUNT, a)
         _vfoB.value = VfoLiveState(b.index >= Stock53.CHANNEL_COUNT, b)
-        val active = status.sides[status.activeSide]
-        if (active.rxFreq10Hz != 0L) _currentTuneMHz.value = active.rxFreqMHz
+        liveFailures = 0
+        _liveReady.value = true
+        if (lastLiveError != null && _statusBanner.value == lastLiveError) _statusBanner.value = null
+        lastLiveError = null
         _noiseLevel.value = status.noise
         _glitchLevel.value = status.glitch
         val strength = status.rssi.takeIf { it > 0 }?.let { it / 2 - 160 }
@@ -634,7 +730,11 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                         if (!runCatching { ble.keepTune() }.getOrDefault(false)) break
                     }
                 }
-                _currentTuneMHz.value = rxMHz
+                try {
+                    applyLiveStatus(ble.readLiveStatus())
+                } catch (e: Exception) {
+                    appendLog("调频回读失败 · ${e.message}")
+                }
                 if (!noAck) _statusBanner.value = String.format(Locale.US, "Tuned %.5f MHz", rxMHz)
             } catch (e: Exception) {
                 _statusBanner.value = "Tune failed: ${e.message}"
@@ -797,7 +897,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val raw = ble.readFlash(Stock53.SETTINGS_BASE, Stock53.SETTINGS_BYTES)
             _stockSettings.value = Stock53.readGeneral(raw).copy(
-                mainVfoB = ble.lastStockStatus?.let { it.activeSide == 1 } ?: (raw[0].toInt() == 1),
+                mainVfoB = if (_vfoA.value?.frequencyOnly == true) _stockSettings.value.mainVfoB
+                    else ble.lastStockStatus?.let { it.activeSide == 1 } ?: (raw[0].toInt() == 1),
                 squelch = ble.lastStockStatus?.let { it.sides[it.activeSide].squelch } ?: 1
             )
             _settingsSource.value = SettingsSource.RADIO
@@ -976,6 +1077,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         pollingJob?.cancel()
+        connectionJob?.cancel()
         tuningJob?.cancel()
         shortwaveJob?.cancel()
         tracker.close()
