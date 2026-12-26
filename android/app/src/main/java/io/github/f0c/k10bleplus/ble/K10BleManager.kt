@@ -1,6 +1,7 @@
 package io.github.f0c.k10bleplus.ble
 
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -16,6 +17,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -26,19 +29,31 @@ import io.github.f0c.k10bleplus.protocol.K10AudioReply
 import io.github.f0c.k10bleplus.protocol.K10Protocol
 import io.github.f0c.k10bleplus.protocol.Stock53
 import io.github.f0c.k10bleplus.protocol.StockReports
+import io.github.f0c.k10bleplus.protocol.matchesReply
 import io.github.f0c.k10bleplus.protocol.readCString
 import io.github.f0c.k10bleplus.protocol.readS16LE
 import io.github.f0c.k10bleplus.protocol.readU16LE
 import io.github.f0c.k10bleplus.protocol.readU32LE
 import io.github.f0c.k10bleplus.protocol.writeU16LE
 import io.github.f0c.k10bleplus.protocol.writeU32LE
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,26 +61,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicBoolean
-import java.io.ByteArrayOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
 
 sealed class BleConnectionState {
     data object Idle : BleConnectionState()
     data object Scanning : BleConnectionState()
-    data class Connecting(val name: String) : BleConnectionState()
-    data class Connected(val name: String) : BleConnectionState()
+    data class Connecting(val name: String, val usb: Boolean = false) : BleConnectionState()
+    data class Connected(val name: String, val usb: Boolean = false) : BleConnectionState()
     data class Error(val message: String) : BleConnectionState()
 
     val isConnected: Boolean get() = this is Connected
+    val isUsb: Boolean get() = (this is Connected && usb) || (this is Connecting && usb)
 }
 
 data class DiscoveredK10Device(
@@ -88,8 +95,8 @@ class K10BleManager(private val context: Context) {
     private val prefs = context.getSharedPreferences("k10_ble_prefs", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val gattHandler = Handler(Looper.getMainLooper())
-    private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-    private val adapter: BluetoothAdapter? get() = bluetoothManager.adapter
+    private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    private val adapter: BluetoothAdapter? get() = bluetoothManager?.adapter
 
     private val _state = MutableStateFlow<BleConnectionState>(BleConnectionState.Idle)
     val state: StateFlow<BleConnectionState> = _state.asStateFlow()
@@ -153,14 +160,24 @@ class K10BleManager(private val context: Context) {
     val canReadStock: Boolean get() = identityReady && !passwordProtected
     @Volatile var lastStockStatus: Stock53.LiveStatus? = null
         private set
+    private val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+    private val usbAction = context.packageName + ".USB_PERMISSION"
+    @Volatile private var usb: UsbRadio? = null
+    @Volatile private var usbPending: Int? = null
+    @Volatile private var generation = 0L
+    private var usbRequest: PendingIntent? = null
+    val isUsb: Boolean get() = usb != null
+    @Volatile var usbPanel = false
+        private set
+    private var missedReplies = 0
     private val discoveredMap = LinkedHashMap<String, BluetoothDevice>()
     private val parser = K10Protocol.StreamParser()
     private val reports = StockReports()
     private val cmdMutex = Mutex()
     private val writeMutex = Mutex()
-    private val sessionId = kotlin.random.Random.nextLong(2, 0x100000000L)
+    private var sessionId = kotlin.random.Random.nextLong(2, 0x100000000L)
 
-    @Volatile private var pendingCmd: Int = -1
+    @Volatile private var pendingMatch: ((K10Protocol.DecodedFrame) -> Boolean)? = null
     @Volatile private var pendingDeferred: CompletableDeferred<K10Protocol.DecodedFrame>? = null
     @Volatile private var pendingWriteAck: CompletableDeferred<Int>? = null
     @Volatile private var userInitiatedDisconnect = false
@@ -168,6 +185,7 @@ class K10BleManager(private val context: Context) {
     private var scanStopJob: Job? = null
     private var mtuDiscoveryJob: Job? = null
     private var readyJob: Job? = null
+    private var connectTimeout: Job? = null
     private val discovering = AtomicBoolean()
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -176,11 +194,12 @@ class K10BleManager(private val context: Context) {
     /** Switching the phone's Bluetooth off ends the link without a retry that could work. */
     private val adapterReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
+            if (isUsb || usbPending != null) return
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
                 BluetoothAdapter.STATE_OFF -> {
                     val was = _state.value.isConnected
                     reconnectJob?.cancel()
-                    cleanupGatt()
+                    cleanupConnection()
                     _state.value = BleConnectionState.Idle
                     if (was) onDisconnected?.invoke()
                 }
@@ -189,7 +208,94 @@ class K10BleManager(private val context: Context) {
         }
     }
 
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                @Suppress("DEPRECATION")
+                val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE) ?: return
+                if (device.deviceId == usb?.deviceId || device.deviceId == usbPending) {
+                    disconnect()
+                    log("USB 数据线已断开")
+                }
+            } else if (intent.action == usbAction && usbPending != null &&
+                intent.getLongExtra("generation", -1L) == generation && usbRequest != null) {
+                usbRequest = null
+                // Read the grant and the descriptor back from UsbManager.
+                val device = usbManager?.deviceList?.values?.singleOrNull { it.deviceId == usbPending }
+                when {
+                    device == null -> usbFailed("USB 数据线已断开")
+                    usbManager.hasPermission(device) -> openUsb(device)
+                    else -> usbFailed("未授权访问 USB 手台")
+                }
+            }
+        }
+    }
+
+    fun connectUsb() {
+        if (isUsb || usbPending != null) return
+        val manager = usbManager
+        val candidates = manager?.deviceList?.values?.filter(StockCdcPort::matches).orEmpty()
+        if (manager == null || candidates.size != 1) {
+            val reason = if (candidates.size > 1) "请只连接一台 K10 Pro"
+                else "未找到 USB 手台，请正常开机并用 OTG 数据线连接"
+            if (gatt == null) {
+                reconnectJob?.cancel()
+                stopScan()
+                _state.value = BleConnectionState.Error(reason)
+            }
+            log(reason)
+            return
+        }
+        disconnect()
+        val device = candidates.single()
+        usbPending = device.deviceId
+        _state.value = BleConnectionState.Connecting("USB · UV-K10 Pro", usb = true)
+        try {
+            if (manager.hasPermission(device)) openUsb(device)
+            else {
+                val intent = Intent(usbAction).setPackage(context.packageName).putExtra("generation", generation)
+                val pending = PendingIntent.getBroadcast(context, generation.toInt(), intent,
+                    PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
+                usbRequest = pending
+                manager.requestPermission(device, pending)
+            }
+        } catch (e: Exception) { usbFailed("USB 授权失败 · ${e.message}") }
+    }
+
+    private fun openUsb(device: UsbDevice) {
+        val token = generation
+        val manager = usbManager ?: return
+        scope.launch {
+            val result = runCatching { StockCdcPort.open(manager, device) }
+            gattHandler.post {
+                if (token != generation || usbPending != device.deviceId) {
+                    result.getOrNull()?.close()
+                    return@post
+                }
+                val radio = result.getOrElse {
+                    usbFailed("USB 连接失败 · ${it.message}")
+                    return@post
+                }
+                usbPending = null
+                usb = radio
+                _state.value = BleConnectionState.Connected("USB · UV-K10 Pro", usb = true)
+                log("USB CDC 接口已打开")
+                onConnectedReady?.invoke()
+            }
+        }
+    }
+
+    private fun usbFailed(reason: String) {
+        cleanupConnection()
+        _state.value = BleConnectionState.Error(reason)
+        log(reason)
+        onDisconnected?.invoke()
+    }
+
     init {
+        ContextCompat.registerReceiver(context, usbReceiver, IntentFilter(usbAction).apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(
             context, adapterReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
             ContextCompat.RECEIVER_EXPORTED     // sent by the system's Bluetooth process
@@ -198,6 +304,8 @@ class K10BleManager(private val context: Context) {
 
     fun close() {
         disconnect()
+        scope.cancel()
+        try { context.unregisterReceiver(usbReceiver) } catch (_: Exception) { }
         try { context.unregisterReceiver(adapterReceiver) } catch (_: Exception) { }
     }
 
@@ -254,6 +362,7 @@ class K10BleManager(private val context: Context) {
         }
 
         override fun onScanFailed(errorCode: Int) {
+            if (_state.value !is BleConnectionState.Scanning) return
             _state.value = BleConnectionState.Error("BLE scan failed ($errorCode)")
             log("BLE scan failed: $errorCode")
         }
@@ -261,7 +370,8 @@ class K10BleManager(private val context: Context) {
 
     fun startScan() {
         val bt = adapter
-        if (bt == null || !bt.isEnabled) {
+        if (_state.value.isConnected || _state.value is BleConnectionState.Connecting) return
+        if (bt == null || !runCatching { bt.isEnabled }.getOrDefault(false)) {
             _state.value = BleConnectionState.Error("Bluetooth is off")
             log("Bluetooth unavailable or disabled")
             return
@@ -304,7 +414,7 @@ class K10BleManager(private val context: Context) {
         } catch (_: Exception) {
             null
         } ?: return
-        val name = device.name ?: _discoveredDevices.value.firstOrNull { it.address == address }?.name
+        val name = runCatching { device.name }.getOrNull() ?: _discoveredDevices.value.firstOrNull { it.address == address }?.name
             ?: _lastDeviceName.value.ifEmpty { "UV-K10 Pro" }
         connectDevice(device, name)
     }
@@ -316,7 +426,7 @@ class K10BleManager(private val context: Context) {
 
     fun reconnectSavedDevice() {
         val bt = adapter ?: return
-        if (!bt.isEnabled || _state.value.isConnected || gatt != null) return
+        if (usbPending != null || _state.value.isConnected || gatt != null || !runCatching { bt.isEnabled }.getOrDefault(false)) return
         val addr = _lastDeviceAddress.value
         if (addr.isEmpty()) return
         try {
@@ -331,22 +441,35 @@ class K10BleManager(private val context: Context) {
 
     private fun connectDevice(device: BluetoothDevice, displayName: String) {
         if (Looper.myLooper() == gattHandler.looper) openGatt(device, displayName)
-        else gattHandler.post { openGatt(device, displayName) }
+        else {
+            val token = generation
+            gattHandler.post { if (generation == token && usbPending == null && !isUsb) openGatt(device, displayName) }
+        }
     }
 
     private fun openGatt(device: BluetoothDevice, displayName: String) {
+        if (isUsb || usbPending != null || gatt != null) return
         userInitiatedDisconnect = false
         stopScan()
         reconnectJob?.cancel()
-        cleanupGatt()
+        cleanupConnection()
 
         _state.value = BleConnectionState.Connecting(displayName)
         log("Connecting to $displayName...")
-        gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE,
-            BluetoothDevice.PHY_LE_1M_MASK, gattHandler)
+        gatt = runCatching {
+            device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE,
+                BluetoothDevice.PHY_LE_1M_MASK, gattHandler)
+        }.getOrNull()
         if (gatt == null) {
             _state.value = BleConnectionState.Error("无法发起蓝牙连接")
             log("无法发起蓝牙连接")
+        } else {
+            val link = gatt
+            connectTimeout = scope.launch(Dispatchers.Main.immediate) {
+                delay(35000L)
+                if (link === gatt && _state.value is BleConnectionState.Connecting)
+                    linkLost("蓝牙连接或订阅超时")
+            }
         }
     }
 
@@ -355,9 +478,9 @@ class K10BleManager(private val context: Context) {
         fastReconnect = false
         reconnectJob?.cancel()
         stopScan()
-        cleanupGatt()
+        cleanupConnection()
         _state.value = BleConnectionState.Idle
-        log("BLE disconnected by user")
+        log("连接已断开")
         onDisconnected?.invoke()
     }
 
@@ -379,19 +502,28 @@ class K10BleManager(private val context: Context) {
         return ok
     }
 
-    private fun cleanupGatt() {
+    private fun cleanupConnection() {
+        generation++
+        usbPending = null
+        usbRequest?.cancel()
+        usbRequest = null
+        val oldUsb = usb
+        usb = null
+        usbPanel = false
+        if (oldUsb != null) runCatching { oldUsb.close() }
+        missedReplies = 0
+        sessionId = kotlin.random.Random.nextLong(2, 0x100000000L)
         val oldGatt = gatt
         gatt = null
         mtuDiscoveryJob?.cancel()
         mtuDiscoveryJob = null
         readyJob?.cancel()
         readyJob = null
+        connectTimeout?.cancel()
+        connectTimeout = null
         discovering.set(false)
-        try {
-            oldGatt?.disconnect()
-            oldGatt?.close()
-        } catch (_: Exception) {
-        }
+        runCatching { oldGatt?.disconnect() }
+        runCatching { oldGatt?.close() }
         writeChar = null
         notifyChar = null
         workbenchReady = false
@@ -406,9 +538,24 @@ class K10BleManager(private val context: Context) {
         reports.reset()
         pendingDeferred?.completeExceptionally(IllegalStateException("BLE disconnected"))
         pendingDeferred = null
-        pendingCmd = -1
+        pendingMatch = null
         pendingWriteAck?.completeExceptionally(IllegalStateException("蓝牙已断开"))
         pendingWriteAck = null
+    }
+
+    private fun linkLost(reason: String) {
+        val retry = !userInitiatedDisconnect && (_autoReconnect.value || fastReconnect) && hasSavedDevice
+        cleanupConnection()
+        _state.value = BleConnectionState.Idle
+        log(reason)
+        onDisconnected?.invoke()
+        if (retry) {
+            reconnectJob?.cancel()
+            reconnectJob = scope.launch(Dispatchers.Main.immediate) {
+                delay(if (fastReconnect) 450L else 1800L)
+                attemptAutoReconnect()
+            }
+        }
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -430,20 +577,7 @@ class K10BleManager(private val context: Context) {
                     }
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
-                val wasUser = userInitiatedDisconnect
-                cleanupGatt()
-                _state.value = BleConnectionState.Idle
-                log("BLE disconnected (status=$status)")
-                onDisconnected?.invoke()
-
-                if (!wasUser && (_autoReconnect.value || fastReconnect) && hasSavedDevice) {
-                    val delayMs = if (fastReconnect) 450L else 2000L
-                    reconnectJob?.cancel()
-                    reconnectJob = scope.launch {
-                        delay(delayMs)
-                        attemptAutoReconnect()
-                    }
-                }
+                linkLost("BLE disconnected (status=$status)")
             }
         }
 
@@ -471,7 +605,7 @@ class K10BleManager(private val context: Context) {
                 }
             }
             if (targetService == null) {
-                cleanupGatt()
+                cleanupConnection()
                 _state.value = BleConnectionState.Error("0xFF12 UART service not found")
                 log("Service 0xFF12 not found")
                 return
@@ -485,7 +619,7 @@ class K10BleManager(private val context: Context) {
             val tx = writeChar
             val nch = notifyChar
             if (tx == null || nch == null) {
-                cleanupGatt()
+                cleanupConnection()
                 _state.value = BleConnectionState.Error("Missing FFF2/FFF3 characteristics")
                 log("Missing FFF2 or FFF3")
                 return
@@ -547,12 +681,13 @@ class K10BleManager(private val context: Context) {
     }
 
     private fun markConnected(g: BluetoothGatt) {
+        connectTimeout?.cancel()
         fastReconnect = false
         val name = g.device.name ?: _lastDeviceName.value.ifEmpty { "UV-K10 Pro" }
         saveLastDevice(g.device.address, name)
         _state.value = BleConnectionState.Connected(name)
         log("FFF3 通知已订阅 · ATT MTU ${_mtuSize.value + 3} · 有效载荷 ${_mtuSize.value} B")
-        readyJob = scope.launch {
+        readyJob = scope.launch(Dispatchers.Main.immediate) {
             // Give the radio module a chance to apply CCCD and finish forwarding its status.
             delay(120L)
             if (g === gatt) onConnectedReady?.invoke()
@@ -593,8 +728,8 @@ class K10BleManager(private val context: Context) {
                     }
                 }
                 else -> {
-                    if (pendingCmd == f.cmd) {
-                        pendingCmd = -1
+                    if (pendingMatch?.invoke(f) == true) {
+                        pendingMatch = null
                         pendingDeferred?.complete(f)
                         pendingDeferred = null
                     }
@@ -617,24 +752,28 @@ class K10BleManager(private val context: Context) {
             val ack = if (withResponse) CompletableDeferred<Int>() else null
             try {
                 pendingWriteAck = ack
-                val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeCharacteristic(ch, part, writeType)
-                } else {
-                    @Suppress("DEPRECATION")
-                    ch.writeType = writeType
-                    @Suppress("DEPRECATION")
-                    ch.value = part
-                    @Suppress("DEPRECATION")
-                    if (g.writeCharacteristic(ch)) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+                writeGattPart(ack) {
+                    check(g === gatt) { "蓝牙已断开" }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        g.writeCharacteristic(ch, part, writeType)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        ch.writeType = writeType
+                        @Suppress("DEPRECATION")
+                        ch.value = part
+                        @Suppress("DEPRECATION")
+                        if (g.writeCharacteristic(ch)) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+                    }
                 }
-                check(started == BluetoothGatt.GATT_SUCCESS) { "FFF2 写入提交失败（$started）" }
-                if (ack != null) {
-                    val status = withTimeout(2500L) { ack.await() }
-                    check(status == BluetoothGatt.GATT_SUCCESS) { "FFF2 写入失败（$status）" }
-                } else if (index < chunks.lastIndex) {
-                    // Write Command has no ATT response. Pace consecutive UART fragments.
-                    delay(12L)
+                if (ack == null && index < chunks.lastIndex) delay(12L)
+            } catch (e: CancellationException) {
+                // Android may still have an accepted write in flight.
+                if (g === gatt && (ack?.isActive == true || index < chunks.lastIndex)) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        if (g === gatt) linkLost("已取消未完成的 FFF2 写入")
+                    }
                 }
+                throw e
             } finally {
                 if (pendingWriteAck === ack) pendingWriteAck = null
             }
@@ -642,16 +781,49 @@ class K10BleManager(private val context: Context) {
         }
     }
 
-    suspend fun sendCommand(
+    private suspend fun sendCommand(
         frame: ByteArray,
         expectReply: Int,
         timeoutMs: Long = 3500L,
         retryInitialStatus: Boolean = false
-    ): K10Protocol.DecodedFrame = cmdMutex.withLock {
-        if (!_state.value.isConnected || writeChar == null) {
-            throw IllegalStateException("Not connected to UV-K10 Pro")
+    ): K10Protocol.DecodedFrame {
+        val token = generation
+        return cmdMutex.withLock {
+            check(token == generation && _state.value.isConnected) { "手台连接已改变" }
+            val port = usb
+            if (port != null) {
+                try {
+                    val reply = port.exchange(frame, expectReply, minOf(timeoutMs, 1800L)) { sent, received ->
+                        _txBytes.value += sent
+                        _rxBytes.value += received
+                    }
+                    check(port === usb) { "USB 已断开" }
+                    return@withLock reply
+                } catch (e: IOException) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        if (port === usb) usbFailed(e.message ?: "USB 通讯失败")
+                    }
+                    throw e
+                }
+            }
+            val connection = checkNotNull(gatt) { "蓝牙已断开" }
+            try {
+                bleCommand(connection, frame, expectReply, timeoutMs, retryInitialStatus)
+            } catch (e: GattWriteFailure) {
+                // Close before releasing cmdMutex. Callbacks from the retired
+                // GATT cannot satisfy a new command, even after reconnection.
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (gatt === connection) linkLost("${e.message}，已关闭失效的蓝牙连接")
+                }
+                throw e
+            }
         }
-        val connection = checkNotNull(gatt)
+    }
+
+    private suspend fun bleCommand(
+        connection: BluetoothGatt, frame: ByteArray, expectReply: Int,
+        timeoutMs: Long, retryInitialStatus: Boolean
+    ): K10Protocol.DecodedFrame {
         val hello = expectReply == K10Protocol.REP_HANDSHAKE
         val initialStatus = retryInitialStatus && expectReply == Stock53.CMD_STATUS + 1 && !workbenchReady
         // Only repeat a HELLO with the same session ID or the first read-only
@@ -663,38 +835,32 @@ class K10BleManager(private val context: Context) {
         }
         val deferred = CompletableDeferred<K10Protocol.DecodedFrame>()
         pendingDeferred = deferred
-        pendingCmd = expectReply
+        pendingMatch = { matchesReply(frame, expectReply, it) }
         try {
             for (attempt in 1..attempts) {
                 check(connection === gatt) { "蓝牙已断开" }
                 val before = _rxBytes.value
-                try {
-                    writeRaw(frame)
-                } catch (e: TimeoutCancellationException) {
-                    throw IllegalStateException("FFF2 写入未获蓝牙回执", e)
-                }
+                if (!deferred.isCompleted) writeRaw(frame)
                 val wait = if (attempt < attempts) 1400L else timeoutMs
-                val reply = if (attempts == 1) withTimeout(wait) { deferred.await() }
-                    else withTimeoutOrNull(wait) { deferred.await() }
+                val reply = withTimeoutOrNull(wait) { deferred.await() }
                 if (reply != null) {
+                    missedReplies = 0
                     delay(100)
                     check(connection === gatt) { "蓝牙已断开" }
-                    return@withLock reply
+                    return reply
                 }
                 val bytes = _rxBytes.value - before
-                val stage = if (hello) "固件握手" else "实时状态"
+                val stage = if (hello) "固件握手" else "命令 0x${expectReply.toString(16)}"
                 log("$stage $attempt/$attempts · FFF2 写入完成，FFF3 收到 ${bytes} B")
-                parser.reset()
+                if (!hasRecentAudioTraffic) parser.reset()
             }
-            if (hello) throw IllegalStateException("已尝试三次握手，未收到有效的 FFF3 回复")
-            throw IllegalStateException("手台未返回实时状态，请核对工作台固件和配套 NOR 资源")
-        } catch (e: TimeoutCancellationException) {
-            if (gatt === connection) parser.reset()
-            throw e
+            if (hello) throw GattWriteFailure("握手三次无回复")
+            if (++missedReplies >= 3) throw GattWriteFailure("连续三条命令没有有效回复")
+            throw IllegalStateException("等待手台回复超时（0x${expectReply.toString(16)}）")
         } finally {
             if (pendingDeferred === deferred) {
                 pendingDeferred = null
-                pendingCmd = -1
+                pendingMatch = null
             }
         }
     }
@@ -702,19 +868,30 @@ class K10BleManager(private val context: Context) {
     // MARK: - High-Level Commands
 
     suspend fun handshake(latDeg: Double? = null, lonDeg: Double? = null, altM: Double? = null): String {
-        val connection = gatt
+        val token = generation
         val frame = K10Protocol.makeHandshake(sessionId, System.currentTimeMillis() / 1000L, latDeg, lonDeg, altM)
         val fw = try {
-            val tx = checkNotNull(writeChar) { "蓝牙已断开" }
-            val withResponse = tx.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0
-            log("发送固件握手 · FFF2 ${if (withResponse) "有响应" else "无响应"}写入 · ${frame.size} B")
+            if (isUsb) log("发送 USB 固件握手")
+            else {
+                val tx = checkNotNull(writeChar) { "蓝牙已断开" }
+                val withResponse = tx.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0
+                log("发送固件握手 · FFF2 ${if (withResponse) "有响应" else "无响应"}写入 · ${frame.size} B")
+            }
             val rep = sendCommand(frame, K10Protocol.REP_HANDSHAKE, 3500L)
             val version = rep.body.readCString(0, 16)
             check(rep.body.size == 52 && rep.body[18].toInt() == 0 &&
                 Regex("(^|[^0-9])8\\.01\\.53([^0-9]|$)").containsMatchIn(version)) {
                 "需要中文 8.01.53 固件，手台报告 ${version.ifEmpty { "未知版本" }}"
             }
-            check(connection != null && connection === gatt) { "蓝牙已断开" }
+            check(token == generation) { "手台已断开" }
+            if (isUsb && rep.body[16].toInt() == 0) {
+                val request = K10Protocol.packFrame(0x4b80, byteArrayOf(-1,0,1,0))
+                val info = sendCommand(request, 0x4b81).body
+                check(info.size == 16 && info.take(8) == listOf<Byte>(-1,0,1,0,0,15,16,0)) {
+                    "USB 需要 8.01.53 工作台固件"
+                }
+                usbPanel = true
+            }
             passwordProtected = rep.body[16].toInt() != 0
             identityReady = true
             _firmwareVersion.value = version
@@ -725,8 +902,8 @@ class K10BleManager(private val context: Context) {
             val message = "固件握手失败 · ${error.message}"
             log(message)
             gattHandler.post {
-                if (connection != null && connection === gatt && !identityReady) {
-                    cleanupGatt()
+                if (token == generation && !identityReady) {
+                    cleanupConnection()
                     _state.value = BleConnectionState.Error(message)
                     onDisconnected?.invoke()
                 }
@@ -745,22 +922,14 @@ class K10BleManager(private val context: Context) {
 
     private var panelSequence = 0
 
-    suspend fun selectSide(side: Int): Stock53.LiveStatus {
-        checkWorkbench()
-        check(lastStockStatus?.gauge != null) { "请更新工作台固件和配套资源后再切换 A/B" }
+    suspend fun selectSide(side: Int) {
+        checkAccess()
+        check(usbPanel || lastStockStatus?.gauge != null) { "请更新工作台固件和配套资源后再切换 A/B" }
         val seq = ++panelSequence and 255
         val response = sendCommand(Stock53.sideRequest(sessionId, side, seq), Stock53.CMD_PANEL + 1, 1500L).body
         check(response.size == 20 && response[0] == seq.toByte() && response[1].toInt() == 8 &&
             response[3].toInt() == 1) { "A/B 回执不匹配" }
         check(response[2].toInt() == 0) { "手台忙，请回到主屏并结束临时调频再切换" }
-        // The stock scanner debounces and applies the key on release.
-        // Poll for confirmation, never issue a second toggle.
-        repeat(5) {
-            delay(if (it == 0) 80L else 250L)
-            val status = readLiveStatus()
-            if (status.activeSide == side) return status
-        }
-        error("手台未确认主侧变化，请刷新")
     }
 
     suspend fun readFrequencies(): Stock53.FrequencyPair {
@@ -772,6 +941,7 @@ class K10BleManager(private val context: Context) {
     }
 
     suspend fun readLiveStatus(initial: Boolean = false): Stock53.LiveStatus {
+        check(!isUsb) { "该实时接口需要蓝牙" }
         checkAccess()
         val rep = sendCommand(K10Protocol.packFrame(Stock53.CMD_STATUS), Stock53.CMD_STATUS + 1,
             if (initial || workbenchReady) 1900L else 1200L, retryInitialStatus = initial)
@@ -793,6 +963,7 @@ class K10BleManager(private val context: Context) {
 
     private fun checkWorkbench() {
         checkAccess()
+        check(!isUsb) { "此功能需要蓝牙连接" }
         check(workbenchReady) { "手台需要配套的工作台 NOR 资源" }
     }
 
@@ -904,6 +1075,7 @@ class K10BleManager(private val context: Context) {
 
     suspend fun sendAprsFrame(ax25: ByteArray) {
         checkAccess()
+        check(!isUsb) { "实时 APRS 需要蓝牙连接" }
         require(ax25.size in 16..128)
         val rep = sendCommand(K10Protocol.makeSendAprs(ax25), K10Protocol.REP_SEND_APRS, 4000L)
         val st = if (rep.body.isNotEmpty()) rep.body[0].toInt() and 0xFF else 0

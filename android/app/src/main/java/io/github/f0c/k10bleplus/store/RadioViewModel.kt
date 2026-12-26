@@ -115,6 +115,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private val _batteryAdc = MutableStateFlow(0)
     val batteryAdc = _batteryAdc.asStateFlow()
     private var batteryCalibration: Int? = null
+    private var usbThresholds: List<Int>? = null
     private val _batteryVoltage = MutableStateFlow<Double?>(null)
     val batteryVoltage = _batteryVoltage.asStateFlow()
 
@@ -307,7 +308,11 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             _reportMode.value = 0
             _shortwave.value = null
             tuningJob?.cancel()
+            shortwaveJob?.cancel()
             batteryCalibration = null
+            usbThresholds = null
+            audio.setHooked(false)
+            _settingsSource.value = SettingsSource.DEFAULTS
             _batteryBars.value = null
             _switchingSide.value = null
             _batteryAdc.value = 0
@@ -347,7 +352,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     fun clearLogs() { _logs.value = emptyList() }
     fun clearBanner() { _statusBanner.value = null }
 
-    fun appendLog(msg: String) {
+    @Synchronized fun appendLog(msg: String) {
         val line = "[${timeFmt.format(Date())}] $msg"
         _logs.value = (_logs.value + line).takeLast(300)
     }
@@ -424,12 +429,31 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         refreshPhoneLocation()
         try {
             ble.handshake()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             _statusBanner.value = "连接手台失败 · ${e.message}"
             return
         }
         if (!ble.canReadStock) {
             _statusBanner.value = "手台需要写频密码，请使用配套写频工具"
+            return
+        }
+        if (ble.isUsb) {
+            try {
+                val levels = ble.readFlash(0x020118, 12)
+                val thresholds = List(6) { levels.readU16LE(it * 2) }
+                batteryCalibration = thresholds[3].takeIf { it in 1000..4095 }
+                usbThresholds = thresholds.takeIf { it.all { n -> n in 1..4095 } &&
+                    it.zipWithNext().all { (a, b) -> a < b } }
+                readRadioSettingsInternal(silent = true)
+                if (!ble.isUsb || !ble.canReadStock) return
+                updateFrequencies(ble.readFrequencies())
+                refreshMeters()
+                appendLog("USB 已同步 A/B 频率、电池和信号")
+            } catch (e: Exception) {
+                if (ble.isUsb) _statusBanner.value = "USB 读取失败 · ${e.message}"
+            }
             return
         }
         try {
@@ -444,10 +468,9 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!_liveReady.value && ble.canReadStock) readFrequencyFallback()
         audio.setBoosting(false)
-        if (audio.boost.value) audio.setHooked(ble.requestConnectionPriority(high = true))
         // CPS reads suspend the stock scanner for up to four half-second
         // ticks. Use live RAM on connect and read settings on explicit request.
-        if (ble.lastStockStatus?.gauge == null && ble.canReadStock) {
+        if (_liveReady.value && ble.lastStockStatus?.gauge == null && ble.canReadStock) {
             batteryCalibration = runCatching { ble.readFlash(0x020118, 12).readU16LE(6) }
                 .getOrNull()?.takeIf { it in 1000..4095 }
             if (ble.canReadStock) updateBattery(runCatching { ble.readBatteryRaw() }.getOrDefault(_batteryAdc.value))
@@ -468,6 +491,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun startAudioStreamNow() {
+        if (ble.isUsb || audio.streamState.value == AudioStreamState.Starting) return
         if (!ble.state.value.isConnected) {
             audio.setStreamState(AudioStreamState.Waiting)
             return
@@ -565,6 +589,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleAudioStream(on: Boolean) {
+        if (on && ble.isUsb) return
         audio.setWanted(on)
         viewModelScope.launch {
             if (on) {
@@ -609,15 +634,19 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         _statusBanner.value = lastLiveError
     }
 
+    private fun updateFrequencies(pair: Stock53.FrequencyPair) {
+        _stockSettings.value = _stockSettings.value.copy(mainVfoB = pair.mainB)
+        val rows = pair.sides.map { VfoLiveState(it.index == Stock53.CHANNEL_COUNT, it, frequencyOnly = true) }
+        _vfoA.value = rows[0]
+        _vfoB.value = rows[1]
+    }
+
     private suspend fun readFrequencyFallback() {
         val generation = connectionGeneration
         try {
             val pair = ble.readFrequencies()
             if (generation != connectionGeneration || !ble.canReadStock || _liveReady.value) return
-            _stockSettings.value = _stockSettings.value.copy(mainVfoB = pair.mainB)
-            val rows = pair.sides.map { VfoLiveState(it.index == Stock53.CHANNEL_COUNT, it, frequencyOnly = true) }
-            _vfoA.value = rows[0]
-            _vfoB.value = rows[1]
+            updateFrequencies(pair)
             if (_statusBanner.value == lastLiveError) _statusBanner.value = null
             nextFrequencyProbe = 0L
         } catch (e: Exception) {
@@ -627,6 +656,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 _vfoA.value = null
                 _vfoB.value = null
             }
+            if (ble.audioOn) return
             readSavedDisplay()
         }
     }
@@ -658,9 +688,17 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun refreshTelemetryOnce(manual: Boolean = false) {
         if (!ble.canReadStock || _switchingSide.value != null || refreshing || connectionJob?.isActive == true || _isBusy.value) return
+        if (ble.hasRecentAudioTraffic || audio.streamState.value == AudioStreamState.Starting) return
         val generation = connectionGeneration
         refreshing = true
         try {
+            if (ble.isUsb) {
+                val pair = ble.readFrequencies()
+                if (generation != connectionGeneration) return
+                updateFrequencies(pair)
+                refreshMeters()
+                return
+            }
             if (_liveReady.value || manual || android.os.SystemClock.elapsedRealtime() >= nextLiveProbe) {
                 try {
                     val status = ble.readLiveStatus()
@@ -675,7 +713,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     // Keep the previous display for one missed response. After
                     // consecutive misses, reacquire both sides independently.
                     if (_liveReady.value) {
-                        if (++liveFailures < 2) throw e
+                        // A dropped status reply during audio must not erase
+                        // both sides or start CPS polling. The transport
+                        // rebuilds the link after consecutive timeouts.
+                        if (ble.audioOn || ++liveFailures < 2) throw e
                         _liveReady.value = false
                         _vfoA.value = null
                         _vfoB.value = null
@@ -686,21 +727,27 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     appendLog("尚未收到实时频率，稍后重试")
                 }
             }
+            // A busy audio stream must not trigger a series of CPS reads.
+            if (ble.audioOn) return
             if (manual || android.os.SystemClock.elapsedRealtime() >= nextFrequencyProbe) readFrequencyFallback()
-            if (generation != connectionGeneration || !ble.canReadStock) return
-            val rssi = ble.readRssi()
-            val sideB = _stockSettings.value.mainVfoB && !_stockSettings.value.dualWatch
-            val dbm = rssi.rssi.takeIf { it > 0 }?.let { it / 2 - 160 }
-            _rssiDbmA.value = dbm.takeIf { !sideB && !_stockSettings.value.dualWatch }
-            _rssiDbmB.value = dbm.takeIf { sideB }
-            _noiseLevel.value = rssi.noise
-            _glitchLevel.value = rssi.glitch
-            updateBattery(ble.readBatteryRaw())
+            if (generation != connectionGeneration || !ble.canReadStock || ble.audioOn) return
+            refreshMeters()
         } catch (e: Exception) {
             appendLog("读取手台状态失败 · ${e.message}")
         } finally {
             refreshing = false
         }
+    }
+
+    private suspend fun refreshMeters() {
+        val rssi = ble.readRssi()
+        val sideB = _stockSettings.value.mainVfoB && !_stockSettings.value.dualWatch
+        val dbm = rssi.rssi.takeIf { it > 0 }?.let { it / 2 - 160 }
+        _rssiDbmA.value = dbm.takeIf { !sideB && !_stockSettings.value.dualWatch }
+        _rssiDbmB.value = dbm.takeIf { sideB }
+        _noiseLevel.value = rssi.noise
+        _glitchLevel.value = rssi.glitch
+        updateBattery(ble.readBatteryRaw())
     }
 
     private fun applyLiveStatus(status: Stock53.LiveStatus) {
@@ -728,21 +775,36 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private fun updateBattery(adc: Int, gauge: Stock53.Gauge? = null) {
         if (adc in 1..4095) _batteryAdc.value = adc
         if (gauge != null) _batteryBars.value = gauge.bars
+        else if (ble.isUsb) _batteryBars.value = usbThresholds?.count { adc > it }?.coerceAtMost(5)
         _batteryVoltage.value = gauge?.centivolts?.div(100.0)
             ?: batteryCalibration?.let { (adc * 7.6 / it).takeIf { volts -> volts in 4.0..10.0 } }
     }
 
     fun selectSide(side: Int) {
-        if (!_liveReady.value || _isBusy.value || _switchingSide.value != null) return
+        if ((!_liveReady.value && !ble.usbPanel) || _isBusy.value || _switchingSide.value != null) return
         if (_stockSettings.value.mainVfoB == (side == 1)) return
         val generation = connectionGeneration
         _switchingSide.value = side
         viewModelScope.launch {
             try {
-                val confirmed = ble.selectSide(side)
-                if (generation != connectionGeneration) return@launch
-                applyLiveStatus(confirmed)
-                _statusBanner.value = null
+                ble.selectSide(side)
+                // Poll for the OEM key release without repeating the key.
+                repeat(5) {
+                    delay(if (it == 0) 140L else 200L)
+                    if (generation != connectionGeneration) return@launch
+                    if (ble.isUsb) {
+                        val pair = ble.readFrequencies()
+                        if (pair.mainB != (side == 1)) return@repeat
+                        updateFrequencies(pair)
+                    } else {
+                        val confirmed = ble.readLiveStatus()
+                        if (confirmed.activeSide != side) return@repeat
+                        applyLiveStatus(confirmed)
+                    }
+                    _statusBanner.value = null
+                    return@launch
+                }
+                error("手台未确认主侧变化，请刷新")
             } catch (e: Exception) {
                 if (generation == connectionGeneration) _statusBanner.value = "切换失败 · ${e.message}"
             } finally {
@@ -1030,7 +1092,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val totalBytes = K10MemoryMap.APRS_LOG_SLOTS * K10MemoryMap.APRS_LOG_SLOT_SIZE
                 val raw = ble.readFlash(K10MemoryMap.APRS_LOG_BASE, totalBytes) { _progress.value = it }
-                val history = Stock53.aprsHistory(raw, ble.lastDeviceAddress.value)
+                val history = Stock53.aprsHistory(raw, if (ble.isUsb) "USB" else ble.lastDeviceAddress.value)
                 _packets.update { received ->
                     (received + history).distinctBy { it.id }.sortedByDescending { it.timestampMs }.take(300)
                 }
