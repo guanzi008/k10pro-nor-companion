@@ -8,6 +8,7 @@ import { armBle } from './arm-ble.mjs';
 
 const [python, archive, variant = 'main', ...flags] = process.argv.slice(2);
 const publicUrl = flags.find(value => value.startsWith('https://'));
+const withoutResponse = flags.includes('--without-response');
 if (!python || !archive) throw Error('node tests/browser-radio.mjs <python-with-unicorn> <archive>');
 const { chromium } = process.env.K10_PLAYWRIGHT
   ? await import(pathToFileURL(process.env.K10_PLAYWRIGHT))
@@ -57,13 +58,14 @@ await page.exposeFunction('writeRadio', async data => {
   }
   await fixture.send(Buffer.from(data).toString('hex'));
 });
-await page.addInitScript(() => {
+await page.addInitScript(withoutResponse => {
   const rx = new EventTarget(), tx = {};
   rx.properties = { notify:true };
-  tx.properties = { write:true };
+  tx.properties = withoutResponse ? { writeWithoutResponse:true } : { write:true };
   rx.startNotifications = async () => {};
   rx.stopNotifications = async () => {};
-  tx.writeValueWithResponse = data => globalThis.writeRadio([...new Uint8Array(data)]);
+  const method = withoutResponse ? 'writeValueWithoutResponse' : 'writeValueWithResponse';
+  tx[method] = data => globalThis.writeRadio([...new Uint8Array(data)]);
   globalThis.queueRadio = value => {
     rx.value = new DataView(Uint8Array.from(value).buffer);
     rx.dispatchEvent(new Event('characteristicvaluechanged'));
@@ -76,7 +78,7 @@ await page.addInitScript(() => {
     async getPrimaryService() { return { getCharacteristic: async uuid => uuid.startsWith('0000fff2') ? tx : rx }; },
   };
   Object.defineProperty(navigator, 'bluetooth', { value: { requestDevice: async () => device } });
-});
+}, withoutResponse);
 
 try {
   await fixture.ready;

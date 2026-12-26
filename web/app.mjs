@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs?v=serial-control';
+import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs?v=fff2';
 import { RadioSession } from './protocol/radio.mjs?v=ble-stream1';
 import { attachSimulator } from './sim/panel.mjs';
 import { MobileBluetooth } from './protocol/mobile.mjs';
@@ -101,7 +101,7 @@ async function connect(kind) {
     const transport = kind === 'usb' ? await WebSerialTransport.request(options) : mobile
       ? await MobileBluetooth.request(options)
       : await WebBluetoothTransport.request({
-        ...DEFAULT_K8_BLE_PROFILE, writeStrategy: 'chunked', mtuPayload: 20, ...options,
+        ...DEFAULT_K8_BLE_PROFILE, writeStrategy: 'chunked', mtuPayload: 20, allowWriteWithoutResponse: true, ...options,
       });
     if (opening !== operation) { await transport.close(); return; }
     const session = new RadioSession(transport, {

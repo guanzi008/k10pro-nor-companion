@@ -352,19 +352,22 @@ function checkBleCharacteristics(tx, rx, profile) {
 
 /** Model-scoped APK preset or explicit profile; GATT properties are rechecked on connection. */
 export class WebBluetoothTransport {
-  constructor(device, profile) {
+  constructor(device, profile, { allowWriteWithoutResponse = false } = {}) {
     this.profile = normalizeBleProfile(profile); this.device = device; this.kind = 'ble'; this.opened = false;
+    this.allowWriteWithoutResponse = allowWriteWithoutResponse;
     this.protocolProfile = Object.freeze({ wireMode: this.profile.wireMode, responseChecksum: this.profile.responseChecksum,
       lengthConvention: this.profile.lengthConvention, maxFrameLength: 199 });
     this.queue = new ByteQueue(); this.writeSequence = Promise.resolve(); this.connectionGeneration = 0;
   }
-  static async request({ bluetooth = globalThis.navigator?.bluetooth, device: grantedDevice, signal, timeoutMs, ...input } = {}) {
+  static async request({ bluetooth = globalThis.navigator?.bluetooth, device: grantedDevice, signal, timeoutMs,
+    allowWriteWithoutResponse, ...input } = {}) {
     const profile = normalizeBleProfile(input); if (!grantedDevice && typeof bluetooth?.requestDevice !== 'function') throw unavailable('Web Bluetooth');
     // The official K8 App scans without service filters. A GATT service need
     // not appear in advertisements; grant only this explicit service, then
     // check its exact characteristics instead of guessing other services.
     const device = grantedDevice ?? await waitForBrowser(() => bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [profile.serviceUuid] }), { signal });
-    const transport = new WebBluetoothTransport(device, profile); await transport.open({ signal, timeoutMs }); return transport;
+    const transport = new WebBluetoothTransport(device, profile, { allowWriteWithoutResponse });
+    await transport.open({ signal, timeoutMs }); return transport;
   }
   async open({ signal, timeoutMs } = {}) {
     if (this.opened) return this;
@@ -394,7 +397,10 @@ export class WebBluetoothTransport {
       scope.tx = await scope.wait(() => service.getCharacteristic(this.profile.writeUuid));
       scope.rx = this.profile.writeUuid === this.profile.notifyUuid ? scope.tx
         : await scope.wait(() => service.getCharacteristic(this.profile.notifyUuid));
-      checkBleCharacteristics(scope.tx, scope.rx, this.profile);
+      const fallback = this.allowWriteWithoutResponse && this.profile.writeMode === 'withResponse' &&
+        this.profile.writeStrategy === 'chunked' && !scope.tx.properties.write && scope.tx.properties.writeWithoutResponse;
+      scope.writeMode = fallback ? 'withoutResponse' : this.profile.writeMode;
+      checkBleCharacteristics(scope.tx, scope.rx, { writeMode: scope.writeMode });
       scope.notify = event => {
         if (scope.active && this.scope === scope && generation === this.connectionGeneration) queue.push(event.target.value);
       };
@@ -423,7 +429,7 @@ export class WebBluetoothTransport {
       scope.guard();
     };
     checkConnection(); if (!data.length) return;
-    const { mtuPayload, writeMode, writeStrategy, interWriteDelayMs } = this.profile;
+    const { mtuPayload, writeStrategy, interWriteDelayMs } = this.profile;
     try {
       if (writeStrategy === 'whole-frame') {
         // Web Bluetooth has no requestMtu/allowLongWrite control. Hand the whole
@@ -432,8 +438,14 @@ export class WebBluetoothTransport {
       } else {
         for (let i = 0; i < data.length; i += mtuPayload) {
           checkConnection(); const chunk = data.slice(i, i + mtuPayload);
-          if (writeMode === 'withResponse') await scope.wait(() => scope.tx.writeValueWithResponse(chunk));
-          else await scope.wait(() => scope.tx.writeValueWithoutResponse(chunk));
+          if (scope.writeMode === 'withResponse') {
+            await scope.wait(() => scope.tx.writeValueWithResponse(chunk));
+          } else {
+            await scope.wait(() => scope.tx.writeValueWithoutResponse(chunk));
+            if (i + mtuPayload < data.length) {
+              await scope.wait(() => new Promise(resolve => setTimeout(resolve, 12)));
+            }
+          }
         }
       }
       checkConnection();
