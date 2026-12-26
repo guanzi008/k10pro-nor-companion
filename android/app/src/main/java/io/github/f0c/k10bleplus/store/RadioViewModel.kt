@@ -108,6 +108,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private val _glitchLevel = MutableStateFlow(0)
     val glitchLevel: StateFlow<Int> = _glitchLevel.asStateFlow()
 
+    private val _batteryBars = MutableStateFlow<Int?>(null)
+    val batteryBars = _batteryBars.asStateFlow()
+    private val _switchingSide = MutableStateFlow<Int?>(null)
+    val switchingSide = _switchingSide.asStateFlow()
     private val _batteryAdc = MutableStateFlow(0)
     val batteryAdc = _batteryAdc.asStateFlow()
     private var batteryCalibration: Int? = null
@@ -258,10 +262,18 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     init {
         ble.onLog = { appendLog(it) }
         ble.onAudioStatus = { body ->
+            if (body.size >= 12) body.readU16LE(8).takeIf { it in 400..1000 }?.let {
+                _batteryVoltage.value = it / 100.0
+            }
             val signal = ble.lastStockStatus?.rssi?.takeIf { it > 0 }?.let { it / 2 - 160 }
-            audio.onStatusPacket(body, signal)
+            audio.enqueueStatus(body, signal)
         }
-        ble.onAdpcmFrame = { body, ts -> audio.onAdpcmFrame(body, ts) }
+        ble.onAdpcmFrame = { body, ts ->
+            if (body.size == 165 && body[1].toInt() and 0x80 != 0) {
+                _batteryBars.value = ((body[1].toInt() ushr 1) and 7).coerceAtMost(5)
+            }
+            audio.enqueueAudio(body, ts)
+        }
         ble.onAudioFrame = { data, ts -> audio.onLegacy12BitFrame(data, ts) }
         audio.onStatusCallback = { viewModelScope.launch { tracker.tick() } }
         ble.onAprsFrameReceived = { ax25 ->
@@ -296,6 +308,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             _shortwave.value = null
             tuningJob?.cancel()
             batteryCalibration = null
+            _batteryBars.value = null
+            _switchingSide.value = null
             _batteryAdc.value = 0
             _batteryVoltage.value = null
             _vfoA.value = null
@@ -431,11 +445,15 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         if (!_liveReady.value && ble.canReadStock) readFrequencyFallback()
         audio.setBoosting(false)
         if (audio.boost.value) audio.setHooked(ble.requestConnectionPriority(high = true))
-        batteryCalibration = runCatching { ble.readFlash(0x020118, 12).readU16LE(6) }
-            .getOrNull()?.takeIf { it in 1000..4095 }
-        _batteryVoltage.value = batteryCalibration?.let { _batteryAdc.value * 7.6 / it }
-        readRadioSettingsInternal(silent = true)
-        if (liveReady.value && audio.wanted.value && _reportMode.value in 0..1) startAudioStreamNow()
+        // CPS reads suspend the stock scanner for up to four half-second
+        // ticks. Use live RAM on connect and read settings on explicit request.
+        if (ble.lastStockStatus?.gauge == null && ble.canReadStock) {
+            batteryCalibration = runCatching { ble.readFlash(0x020118, 12).readU16LE(6) }
+                .getOrNull()?.takeIf { it in 1000..4095 }
+            if (ble.canReadStock) updateBattery(runCatching { ble.readBatteryRaw() }.getOrDefault(_batteryAdc.value))
+            readRadioSettingsInternal(silent = true)
+        }
+        if (liveReady.value && audio.wanted.value) startAudioStreamNow()
     }
 
     private fun observerPosition(): Pair<Double, Double> =
@@ -454,17 +472,29 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             audio.setStreamState(AudioStreamState.Waiting)
             return
         }
+        if (!_liveReady.value) {
+            audio.setStreamState(AudioStreamState.Waiting)
+            refreshTelemetry()
+            return
+        }
+        if (_reportMode.value !in 0..1) {
+            audio.setStreamState(AudioStreamState.Failed("请先将蓝牙上报切换到原厂 APRS 模式"))
+            return
+        }
+        val generation = connectionGeneration
         audio.setStreamState(AudioStreamState.Starting)
+        if (audio.boost.value) audio.setHooked(ble.requestConnectionPriority(high = true))
         try {
             val rep = ble.audio(1)
-            if (rep.hooked) audio.setHooked(true)
+            if (generation != connectionGeneration || !audio.wanted.value) return
             if (rep.status == 0) {
                 audio.setStreamState(AudioStreamState.On)
             } else {
-                audio.setStreamState(AudioStreamState.Failed("Radio status=${rep.status}"))
+                audio.setStreamState(AudioStreamState.Failed("请退出短波、发射或插件后再开启音频"))
             }
         } catch (e: Exception) {
-            audio.setStreamState(AudioStreamState.Failed(e.message ?: "Audio error"))
+            if (generation == connectionGeneration && audio.wanted.value)
+                audio.setStreamState(AudioStreamState.Failed(e.message ?: "无法启动音频"))
         }
     }
 
@@ -537,29 +567,14 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleAudioStream(on: Boolean) {
         audio.setWanted(on)
         viewModelScope.launch {
-            if (!on) {
+            if (on) {
+                startAudioStreamNow()
+            } else {
                 audio.resetSession()
                 audio.setStreamState(AudioStreamState.Off)
-                if (ble.state.value.isConnected) {
+                if (ble.canReadStock && ble.audioOn) {
                     try { ble.audio(0) } catch (_: Exception) {}
                 }
-                return@launch
-            }
-            if (!ble.state.value.isConnected) {
-                audio.setStreamState(AudioStreamState.Waiting)
-                return@launch
-            }
-            audio.setStreamState(AudioStreamState.Starting)
-            try {
-                val rep = ble.audio(1)
-                if (rep.hooked) audio.setHooked(true)
-                if (rep.status == 0) {
-                    audio.setStreamState(AudioStreamState.On)
-                } else {
-                    audio.setStreamState(AudioStreamState.Failed("Radio status=${rep.status}"))
-                }
-            } catch (e: Exception) {
-                audio.setStreamState(AudioStreamState.Failed(e.message ?: "Audio error"))
             }
         }
     }
@@ -642,7 +657,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshTelemetryOnce(manual: Boolean = false) {
-        if (!ble.canReadStock || refreshing || connectionJob?.isActive == true || _isBusy.value) return
+        if (!ble.canReadStock || _switchingSide.value != null || refreshing || connectionJob?.isActive == true || _isBusy.value) return
         val generation = connectionGeneration
         refreshing = true
         try {
@@ -652,7 +667,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     if (generation != connectionGeneration || !ble.canReadStock) return
                     val recovered = !_liveReady.value
                     applyLiveStatus(status)
-                    if (recovered && audio.wanted.value && _reportMode.value in 0..1) startAudioStreamNow()
+                    if (audio.wanted.value && (recovered || (audio.streamState.value == AudioStreamState.On &&
+                        !status.audio && status.reportMode in 0..1))) startAudioStreamNow()
                     return
                 } catch (e: Exception) {
                     if (generation != connectionGeneration || !ble.canReadStock) return
@@ -679,8 +695,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             _rssiDbmB.value = dbm.takeIf { sideB }
             _noiseLevel.value = rssi.noise
             _glitchLevel.value = rssi.glitch
-            _batteryAdc.value = ble.readBatteryRaw()
-            _batteryVoltage.value = batteryCalibration?.let { _batteryAdc.value * 7.6 / it }
+            updateBattery(ble.readBatteryRaw())
         } catch (e: Exception) {
             appendLog("读取手台状态失败 · ${e.message}")
         } finally {
@@ -692,7 +707,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         if (status.gps != null || status.reportMode != 7 ||
             System.currentTimeMillis() - radioGpsReceivedAt > 10000) updateRadioGps(status.gps)
         _reportMode.value = status.reportMode
-        _stockSettings.value = _stockSettings.value.copy(mainVfoB = status.activeSide == 1)
+        _stockSettings.value = _stockSettings.value.copy(mainVfoB = status.activeSide == 1,
+            dualWatch = status.gauge?.dualWatch ?: _stockSettings.value.dualWatch)
         val a = status.sides[0]
         val b = status.sides[1]
         _vfoA.value = VfoLiveState(a.index >= Stock53.CHANNEL_COUNT, a)
@@ -706,8 +722,33 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         val strength = status.rssi.takeIf { it > 0 }?.let { it / 2 - 160 }
         _rssiDbmA.value = strength.takeIf { status.receiveSide == 0 }
         _rssiDbmB.value = strength.takeIf { status.receiveSide == 1 }
-        _batteryAdc.value = status.battery
-        _batteryVoltage.value = batteryCalibration?.let { status.battery * 7.6 / it }
+        updateBattery(status.battery, status.gauge)
+    }
+
+    private fun updateBattery(adc: Int, gauge: Stock53.Gauge? = null) {
+        if (adc in 1..4095) _batteryAdc.value = adc
+        if (gauge != null) _batteryBars.value = gauge.bars
+        _batteryVoltage.value = gauge?.centivolts?.div(100.0)
+            ?: batteryCalibration?.let { (adc * 7.6 / it).takeIf { volts -> volts in 4.0..10.0 } }
+    }
+
+    fun selectSide(side: Int) {
+        if (!_liveReady.value || _isBusy.value || _switchingSide.value != null) return
+        if (_stockSettings.value.mainVfoB == (side == 1)) return
+        val generation = connectionGeneration
+        _switchingSide.value = side
+        viewModelScope.launch {
+            try {
+                val confirmed = ble.selectSide(side)
+                if (generation != connectionGeneration) return@launch
+                applyLiveStatus(confirmed)
+                _statusBanner.value = null
+            } catch (e: Exception) {
+                if (generation == connectionGeneration) _statusBanner.value = "切换失败 · ${e.message}"
+            } finally {
+                if (generation == connectionGeneration) _switchingSide.value = null
+            }
+        }
     }
 
     fun sMeterFromDbm(dbm: Int?): Int {
@@ -1082,7 +1123,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         shortwaveJob?.cancel()
         tracker.close()
         audio.stopPlaying()
-        audio.resetSession()
+        audio.close()
         aprsIs.disconnect()
         ble.close()
         try {

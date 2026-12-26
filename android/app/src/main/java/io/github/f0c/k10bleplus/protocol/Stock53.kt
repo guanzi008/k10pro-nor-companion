@@ -13,6 +13,7 @@ object Stock53 {
     const val SETTINGS_BASE = 0x13000L
     const val SETTINGS_BYTES = 0x128
     const val BAND_HEADER = 0x19000L
+    const val CMD_PANEL = 0x07D8
     const val CMD_STATUS = 0x07B0
     const val CMD_FREQUENCIES = 0x07DA
     const val CMD_KEEP_TUNE = 0x07B4
@@ -195,10 +196,30 @@ object Stock53 {
         return if (sides.all { it.isEmpty }) null else FrequencyPair(words[1] and 0x80000000L != 0L, sides)
     }
 
+    data class Gauge(val level: Int, val centivolts: Int?, val dualWatch: Boolean) {
+        val bars: Int get() = level.coerceAtMost(5)
+    }
+
+    fun gauge(body: ByteArray): Gauge? {
+        if (body.size != 96 || body.u8(90) != 0xb7 || body.u8(91) > 6) return null
+        return Gauge(body.u8(91), body.readU16LE(92).takeIf { it in 400..1000 }, body.u8(94) in 1..2)
+    }
+
+    fun sideRequest(session: Long, side: Int, sequence: Int): ByteArray {
+        require(side in 0..1)
+        val data = ByteArray(8)
+        data.u32(0, session)
+        data[4] = sequence.toByte()
+        data[5] = 8
+        data[6] = 10
+        data[7] = (0x40 + side).toByte()
+        return K10Protocol.packFrame(CMD_PANEL, data)
+    }
+
     data class LiveStatus(
         val activeSide: Int, val receiveSide: Int, val reportMode: Int, val control: Int,
         val battery: Int, val rssi: Int, val noise: Int, val glitch: Int,
-        val audio: Boolean, val gpsEnabled: Boolean, val gps: Gps?, val sides: List<K10Channel>
+        val audio: Boolean, val gpsEnabled: Boolean, val gps: Gps?, val sides: List<K10Channel>, val gauge: Gauge? = null
     )
 
     fun liveStatus(body: ByteArray): LiveStatus? {
@@ -228,7 +249,7 @@ object Stock53 {
                     squelch = body.u8(at + 13), aprs = body.u8(at + 14) == 1,
                     freqReverse = reverse, name = decodeName(body, at + 16, 10)
                 )
-            }
+            }, gauge(body)
         )
     }
 

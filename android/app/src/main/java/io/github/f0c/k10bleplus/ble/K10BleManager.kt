@@ -374,7 +374,7 @@ class K10BleManager(private val context: Context) {
             log("BLE priority request failed: ${e.message}")
             false
         }
-        val label = if (high) "HIGH (11.25–15 ms)" else "BALANCED"
+        val label = if (high) "HIGH" else "BALANCED"
         log("Requested BLE connection priority: $label (ok=$ok)")
         return ok
     }
@@ -741,6 +741,26 @@ class K10BleManager(private val context: Context) {
             log("Handshake OK, FW: $fw · time synced")
         }
         return fw
+    }
+
+    private var panelSequence = 0
+
+    suspend fun selectSide(side: Int): Stock53.LiveStatus {
+        checkWorkbench()
+        check(lastStockStatus?.gauge != null) { "请更新工作台固件和配套资源后再切换 A/B" }
+        val seq = ++panelSequence and 255
+        val response = sendCommand(Stock53.sideRequest(sessionId, side, seq), Stock53.CMD_PANEL + 1, 1500L).body
+        check(response.size == 20 && response[0] == seq.toByte() && response[1].toInt() == 8 &&
+            response[3].toInt() == 1) { "A/B 回执不匹配" }
+        check(response[2].toInt() == 0) { "手台忙，请回到主屏并结束临时调频再切换" }
+        // The stock scanner debounces and applies the key on release.
+        // Poll for confirmation, never issue a second toggle.
+        repeat(5) {
+            delay(if (it == 0) 80L else 250L)
+            val status = readLiveStatus()
+            if (status.activeSide == side) return status
+        }
+        error("手台未确认主侧变化，请刷新")
     }
 
     suspend fun readFrequencies(): Stock53.FrequencyPair {

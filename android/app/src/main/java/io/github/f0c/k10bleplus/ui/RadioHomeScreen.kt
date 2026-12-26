@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,7 +30,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.ChevronRight
@@ -130,6 +130,8 @@ fun RadioHomeScreen(vm: RadioViewModel) {
     val noise by vm.noiseLevel.collectAsState()
     val glitch by vm.glitchLevel.collectAsState()
     val batAdc by vm.batteryAdc.collectAsState()
+    val bars by vm.batteryBars.collectAsState()
+    val switching by vm.switchingSide.collectAsState()
     val batteryVoltage by vm.batteryVoltage.collectAsState()
     val gps by vm.radioGps.collectAsState()
     val ready by vm.liveReady.collectAsState()
@@ -245,18 +247,23 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Filled.BatteryFull,
-                                contentDescription = null,
-                                tint = if (batAdc > 0) K10Green else Color.Gray,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            val cells = bars
+                            Row(Modifier.border(1.dp, MaterialTheme.colorScheme.onSurfaceVariant, RoundedCornerShape(3.dp))
+                                .padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                repeat(5) { cell ->
+                                    Box(Modifier.size(4.dp, 10.dp).background(when {
+                                        cells == null || cells <= cell -> MaterialTheme.colorScheme.outlineVariant
+                                        cells <= 1 -> K10Red
+                                        else -> K10Green
+                                    }))
+                                }
+                            }
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.battery), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 batteryVoltage?.let { String.format(Locale.US, "%.2f V", it) }
-                                    ?: if (batAdc > 0) "ADC $batAdc" else "-- V",
+                                    ?: bars?.let { "$it / 5" } ?: if (batAdc > 0) "ADC $batAdc" else "-- V",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
@@ -278,8 +285,16 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                             style = MaterialTheme.typography.labelSmall)
                     }
                     // VFO A & VFO B
-                    VfoBandRow("A", !settings.mainVfoB, vfoA, rssiA, vm.sMeterFromDbm(rssiA), stepLabel)
-                    VfoBandRow("B", settings.mainVfoB, vfoB, rssiB, vm.sMeterFromDbm(rssiB), stepLabel)
+                    for (side in 0..1) {
+                        val tag = if (side == 0) "A" else "B"
+                        val rssi = if (side == 0) rssiA else rssiB
+                        VfoBandRow(tag, settings.mainVfoB == (side == 1), if (side == 0) vfoA else vfoB,
+                            rssi, vm.sMeterFromDbm(rssi), stepLabel, switching == side,
+                            ready && switching == null && !isBusy) {
+                            tuneSide = 255
+                            vm.selectSide(side)
+                        }
+                    }
                     gps?.let { fix ->
                         Text(String.format(Locale.US, "GPS %.5f, %.5f%s", fix.latitude, fix.longitude,
                             fix.altitude?.let { " · $it m" }.orEmpty()), style = MaterialTheme.typography.labelSmall)
@@ -517,7 +532,10 @@ private fun VfoBandRow(
     vfoState: VfoLiveState?,
     rssiDbm: Int?,
     sMeter: Int,
-    fallbackStep: String
+    fallbackStep: String,
+    switching: Boolean,
+    enabled: Boolean,
+    select: () -> Unit
 ) {
     val ch = vfoState?.channel
     val isVfo = vfoState?.isVfoMode ?: true
@@ -529,13 +547,16 @@ private fun VfoBandRow(
     } else ""
 
     Surface(
+        modifier = Modifier.clickable(enabled = enabled, onClickLabel = "切换到 $bandTag", onClick = select),
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = if (isActive) BorderStroke(1.5.dp, K10Blue.copy(alpha = 0.55f)) else null
     ) {
         Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (isActive) {
+                if (switching) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else if (isActive) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = K10Blue, modifier = Modifier.size(14.dp))
                 }
                 Text(
@@ -622,6 +643,7 @@ private fun MiniTag(text: String, color: Color) {
 @Composable
 fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
     val wanted by vm.audio.wanted.collectAsState()
+    val monitoring by vm.audio.monitor.collectAsState()
     val recordings by vm.audio.recordings.collectAsState()
     val pictures by vm.audio.pictures.collectAsState()
     val liveInfo by vm.audio.liveInfo.collectAsState()
@@ -635,6 +657,12 @@ fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
                 Switch(checked = wanted, onCheckedChange = { vm.toggleAudioStream(it) })
             }
             AudioStatusLine(vm)
+            if (wanted) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.audio_monitor_speaker), modifier = Modifier.weight(1f))
+                    Switch(checked = monitoring, onCheckedChange = vm.audio::setMonitor)
+                }
+            }
             if (liveInfo.isNotEmpty()) {
                 Text(
                     "SSTV · $liveInfo",
@@ -673,6 +701,10 @@ fun AudioStatusLine(vm: RadioViewModel) {
     val status by vm.audio.status.collectAsState()
     val level by vm.audio.level.collectAsState()
     val recSec by vm.audio.recSeconds.collectAsState()
+    val received by vm.audio.framesReceived.collectAsState()
+    val lost by vm.audio.framesLost.collectAsState()
+    val played by vm.audio.playedSamples.collectAsState()
+    val errors by vm.audio.playbackErrors.collectAsState()
     val boost by vm.audio.boost.collectAsState()
     val hooked by vm.audio.hooked.collectAsState()
 
@@ -721,6 +753,14 @@ fun AudioStatusLine(vm: RadioViewModel) {
                         modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
                         color = if (open) K10Green else Color.Gray
                     )
+                    if (received > 0) {
+                        val seconds = played / 8000
+                        Text("接收 ${received} 帧 · 丢失 ${lost} 帧" +
+                            (if (played > 0) " · 监听 ${seconds} 秒" else "") +
+                            (if (errors > 0) " · 播放异常 $errors" else ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (!boost && hooked == false) {
                         Text(stringResource(R.string.audio_stock_speed_hint), style = MaterialTheme.typography.labelSmall, color = K10Orange)
                     }
