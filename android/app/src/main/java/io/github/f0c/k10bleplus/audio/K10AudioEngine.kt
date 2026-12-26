@@ -16,6 +16,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -169,6 +173,16 @@ class K10AudioEngine(private val context: Context) {
     @Volatile var activeSatellite: ActiveSatelliteTag? = null
     var onStatusCallback: (() -> Unit)? = null
 
+    private data class Incoming(val epoch: Int, val data: ByteArray, val time: Long, val signal: Int?, val status: Boolean)
+    private data class Playback(val epoch: Int, val samples: ShortArray, val gap: Boolean, val missing: Int)
+    private val generation = AtomicInteger()
+    private val monitorGeneration = AtomicInteger()
+    private val incoming = Channel<Incoming>(24, BufferOverflow.DROP_OLDEST)
+    private val playback = Channel<Playback>(6, BufferOverflow.DROP_OLDEST)
+    private val _playedSamples = MutableStateFlow(0L)
+    val playedSamples = _playedSamples.asStateFlow()
+    private val _playbackErrors = MutableStateFlow(0L)
+    val playbackErrors = _playbackErrors.asStateFlow()
     private var audioTrack: AudioTrack? = null
     private var mediaPlayer: MediaPlayer? = null
     private var playbackTickerJob: Job? = null
@@ -194,6 +208,18 @@ class K10AudioEngine(private val context: Context) {
     private var lastLiveLines = -1
 
     init {
+        // Keep Bluetooth callbacks free of decoding, file I/O and speaker writes.
+        scope.launch {
+            for (event in incoming) {
+                synchronized(this@K10AudioEngine) {
+                    if (event.epoch == generation.get() && _wanted.value) {
+                        if (event.status) onStatusPacket(event.data, event.signal)
+                        else onAdpcmFrame(event.data, event.time)
+                    }
+                }
+            }
+        }
+        scope.launch { monitorLoop() }
         recoverInterruptedRecording()
         reloadRecordings()
         reloadPictures()
@@ -247,14 +273,22 @@ class K10AudioEngine(private val context: Context) {
         prefs.edit().putBoolean("wanted", on).apply()
     }
 
-    fun setStreamState(st: AudioStreamState) { _streamState.value = st }
+    fun setStreamState(st: AudioStreamState) {
+        if (st == AudioStreamState.Starting) {
+            _framesReceived.value = 0
+            _framesLost.value = 0
+            _playedSamples.value = 0
+            _playbackErrors.value = 0
+        }
+        _streamState.value = st
+    }
     fun setBoosting(b: Boolean) { _isBoosting.value = b }
     fun setHooked(h: Boolean?) { _hooked.value = h }
 
     fun setMonitor(on: Boolean) {
         _monitor.value = on
         prefs.edit().putBoolean("monitor", on).apply()
-        if (!on) releaseAudioTrack()
+        if (!on) stopMonitor()
     }
 
     fun setRecord(on: Boolean) {
@@ -284,7 +318,15 @@ class K10AudioEngine(private val context: Context) {
         prefs.edit().putBoolean("boost", on).apply()
     }
 
-    fun onStatusPacket(body: ByteArray, signalDbm: Int?) {
+    fun enqueueStatus(body: ByteArray, signalDbm: Int?) {
+        if (_wanted.value) incoming.trySend(Incoming(generation.get(), body, 0, signalDbm, true))
+    }
+
+    fun enqueueAudio(body: ByteArray, arrivedAtMs: Long) {
+        if (_wanted.value) incoming.trySend(Incoming(generation.get(), body, arrivedAtMs, null, false))
+    }
+
+    private fun onStatusPacket(body: ByteArray, signalDbm: Int?) {
         val st = K10AudioStatus.decode(body, signalDbm) ?: return
         _status.value = st
         if (st.open) {
@@ -306,9 +348,13 @@ class K10AudioEngine(private val context: Context) {
     }
 
     @Synchronized
-    fun onAdpcmFrame(body: ByteArray, arrivedAtMs: Long) {
+    private fun onAdpcmFrame(body: ByteArray, arrivedAtMs: Long) {
         val decoded = decodeAdpcm(body) ?: return
         val (seq, gap, samples) = decoded
+        val distance = lastSeq?.let { (seq - it) and 255 }
+        if (!gap && distance != null && (distance == 0 ||
+            (distance > 240 && arrivedAtMs - recLastAudioUptimeMs < 500))) return
+        if (_status.value?.open == false) _status.value = _status.value?.copy(open = true)
         var missedSamples = 0
         if (lastSeq == null) {
             clockMs = (arrivedAtMs - FRAME_MS).toDouble()
@@ -327,7 +373,7 @@ class K10AudioEngine(private val context: Context) {
         _framesReceived.value += 1
         clockMs += (missedSamples + samples.size) * 1000.0 / SAMPLE_RATE
         if (abs(arrivedAtMs - clockMs) > 1000.0) clockMs = arrivedAtMs.toDouble()
-        processPcm(samples, arrivedAtMs, missedSamples)
+        processPcm(samples, arrivedAtMs, missedSamples, gap)
     }
 
     /** Samples of silence between the audio so far and [untilMs]; nothing after a long pause. */
@@ -340,7 +386,10 @@ class K10AudioEngine(private val context: Context) {
     @Synchronized
     private fun idleTick(now: Long) {
         if (lastSeq == null) return
-        if (now - recLastAudioUptimeMs > 500L) _level.value = 0f
+        if (now - recLastAudioUptimeMs > 500L) {
+            _level.value = 0f
+            if (_status.value?.open == true) _status.value = _status.value?.copy(open = false)
+        }
         val sstvActive = synchronized(sstvLock) { liveSstvDecoder?.current != null }
         // Frames may be late by some 100 ms: only what is a second old is surely missing
         val n = silenceUpTo(now - 1000L)
@@ -363,7 +412,7 @@ class K10AudioEngine(private val context: Context) {
         processPcm(samples, arrivedAtMs, 0)
     }
 
-    private fun processPcm(samples: ShortArray, arrivedAtMs: Long, missedSilenceSamples: Int) {
+    private fun processPcm(samples: ShortArray, arrivedAtMs: Long, missedSilenceSamples: Int, gap: Boolean = false) {
         var sumSq = 0.0
         for (s in samples) {
             val f = s / 32768.0
@@ -372,7 +421,8 @@ class K10AudioEngine(private val context: Context) {
         _level.value = sqrt(sumSq / samples.size).toFloat()
 
         if (_monitor.value) {
-            ensureAudioTrack().write(samples, 0, samples.size, AudioTrack.WRITE_NON_BLOCKING)
+            playback.trySend(Playback(monitorGeneration.get(), samples, gap || missedSilenceSamples > 0,
+                missedSilenceSamples / ADPCM_SAMPLES))
         }
 
         recLastAudioUptimeMs = arrivedAtMs
@@ -419,7 +469,11 @@ class K10AudioEngine(private val context: Context) {
 
     @Synchronized
     fun resetSession() {
+        generation.incrementAndGet()
+        stopMonitor()
+        _status.value = null
         lastSeq = null
+        pendingSilence = 0
         while (sstvQueue.tryReceive().isSuccess) { /* old audio is not for the new decoder */ }
         _level.value = 0f
         finishRecording()
@@ -430,7 +484,11 @@ class K10AudioEngine(private val context: Context) {
             _liveImage.value = null
             _liveInfo.value = ""
         }
-        releaseAudioTrack()
+    }
+
+    fun close() {
+        resetSession()
+        scope.cancel()
     }
 
     // MARK: - Offline SSTV Decode from Recording
@@ -617,6 +675,51 @@ class K10AudioEngine(private val context: Context) {
         _playbackTimeSec.value = 0.0
     }
 
+    private fun stopMonitor() {
+        monitorGeneration.incrementAndGet()
+        while (playback.tryReceive().isSuccess) { /* discard old audio */ }
+        playback.trySend(Playback(-1, ShortArray(0), true, 0))
+    }
+
+    private suspend fun monitorLoop() {
+        var epoch = -1
+        var smoother = MonitorPcm()
+        try {
+            while (scope.isActive) {
+                val block = if (audioTrack == null) playback.receive() else
+                    withTimeoutOrNull(300L) { playback.receive() }
+                if (block == null || block.epoch != monitorGeneration.get() || !_monitor.value) {
+                    releaseAudioTrack()
+                    continue
+                }
+                if (epoch != block.epoch || audioTrack == null) {
+                    releaseAudioTrack()
+                    epoch = block.epoch
+                    smoother = MonitorPcm()
+                    // Collect up to two more 40 ms frames before first playout.
+                    delay(80L)
+                }
+                if (epoch != monitorGeneration.get() || !_monitor.value) continue
+                val pcm = smoother.frame(block.samples, block.gap, block.missing)
+                try {
+                    val track = ensureAudioTrack()
+                    if (!writePcm(pcm) { data, offset, length ->
+                        track.write(data, offset, length, AudioTrack.WRITE_BLOCKING)
+                    }) {
+                        _playbackErrors.value++
+                        releaseAudioTrack()
+                    } else _playedSamples.value += pcm.size
+                } catch (_: IllegalStateException) {
+                    _playbackErrors.value++
+                    releaseAudioTrack()
+                } catch (_: IllegalArgumentException) {
+                    _playbackErrors.value++
+                    releaseAudioTrack()
+                }
+            }
+        } finally { releaseAudioTrack() }
+    }
+
     private fun ensureAudioTrack(): AudioTrack {
         audioTrack?.let { if (it.state == AudioTrack.STATE_INITIALIZED) return it }
         val minBuf = AudioTrack.getMinBufferSize(
@@ -638,7 +741,7 @@ class K10AudioEngine(private val context: Context) {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(max(minBuf, 4096))
+            .setBufferSizeInBytes(max(minBuf, 1920))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         track.play()
@@ -646,7 +749,6 @@ class K10AudioEngine(private val context: Context) {
         return track
     }
 
-    @Synchronized
     private fun releaseAudioTrack() {
         try {
             audioTrack?.pause()
@@ -799,7 +901,7 @@ class K10AudioEngine(private val context: Context) {
         )
 
         fun decodeAdpcm(b: ByteArray): Triple<Int, Boolean, ShortArray>? {
-            if (b.size < 5 + ADPCM_SAMPLES / 2) return null
+            if (b.size != 5 + ADPCM_SAMPLES / 2 || b[4].toInt() !in 0..88) return null
             var pred = b.readS16LE(2)
             var idx = min(b[4].toInt() and 0xFF, 88)
             val out = ShortArray(ADPCM_SAMPLES)
