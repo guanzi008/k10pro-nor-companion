@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { bindSettings } from './settings.mjs';
 import { RadioSession } from './protocol/radio.mjs';
 import { MobileBluetooth } from './protocol/mobile.mjs';
 import { bindLivePanel } from './radio-panel.mjs';
@@ -21,6 +22,7 @@ const livePanel = bindLivePanel(el, showStatus);
 const channelsPanel = bindChannels(el, showStatus, livePanel.safeToEdit);
 const satellitePanel = bindSatellitePanel(el, showStatus, livePanel);
 
+const settingsPanel=bindSettings(el,showStatus,livePanel,displayReport);
 function updateConnection() {
   ble.disabled = Boolean(active || opening || !MobileBluetooth.available);
   usb.disabled = ble.disabled;
@@ -37,6 +39,7 @@ function bindConnection(session) {
   livePanel.bind(session);
   channelsPanel.bind(session);
   satellitePanel.bind(session);
+  settingsPanel.bind(session);
 }
 
 function clearConnection() {
@@ -57,8 +60,8 @@ function filterReport(entry) {
 function displayReport(report) {
   const entry = document.createElement('li');
   const title = document.createElement('strong');
-  const receivedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-  title.textContent = `${receivedAt} · ${report.type === 'gps' ? '手台定位' : report.source}`;
+  const receivedAt = report.at ? new Date(report.at).toLocaleString('zh-CN',{hour12:false}) : new Date().toLocaleTimeString('zh-CN',{hour12:false});
+  title.textContent = `${report.origin || ''} ${receivedAt} · ${report.type === 'gps' ? '手台定位' : report.source}`;
   entry.append(title);
   entry.dataset.message = String(Boolean(report.message));
   entry.dataset.position = String(Number.isFinite(report.latitude) && Number.isFinite(report.longitude));

@@ -38,7 +38,7 @@
       </section>
       <nav class="radio-nav" aria-label="对讲机功能">
         <a href="#live-radio">电台</a><a href="#channels-title">信道</a>
-        <a href="#reports-title">报文</a><a href="#satellite-title">卫星</a>
+        <a href="#reports-title">报文</a><a href="#satellite-title">卫星</a><a href="#settings-title">设置</a>
       </nav>
       <section class="card" id="live-radio" aria-labelledby="live-title">
         <div class="section-head"><h2 id="live-title">实时控制</h2>
@@ -183,6 +183,32 @@
           <div class="sat-reading"><canvas id="sat-sky" width="228" height="228" role="img" aria-label="卫星过境方向图"></canvas>
             <p id="sat-now" class="hint"></p></div>
           <div class="table-scroll"><table><thead><tr><th>进入</th><th>最高仰角</th><th>离开</th></tr></thead><tbody id="sat-passes"></tbody></table></div>
+        </div>
+      </section>
+      <section class="card" id="settings-card">
+        <h2 id="settings-title">手台设置</h2>
+        <div class="buttons">
+          <button type="button" data-cps id="settings-read">读取设置</button>
+          <button type="button" data-cps id="settings-write" class="secondary">写入并回读</button>
+        </div>
+        <fieldset id="settings-fields" disabled>
+          <div class="option-row">
+            <label><input id="setting-dual" type="checkbox">双守听</label>
+            <label><input id="setting-beep" type="checkbox">按键音</label>
+            <label><input id="setting-tail" type="checkbox">尾音消除</label>
+            <label><input id="setting-gps" type="checkbox">GPS</label>
+          </div>
+          <div class="control-grid">
+            <label>开机文字第一行<input maxlength="16" id="setting-first"></label>
+            <label>开机文字第二行<input maxlength="16" id="setting-second"></label>
+          </div>
+        </fieldset>
+        <p id="settings-note" class="hint" role="status"></p>
+        <div class="option-row"><label><input id="time-location" type="checkbox">同时同步手机位置</label></div>
+        <div class="buttons">
+          <button type="button" class="secondary" data-cps id="time-sync">同步时钟</button>
+          <button type="button" class="secondary" data-cps id="history-read">读取 APRS 记录</button>
+          <button type="button" class="secondary" data-cps id="calibration-backup">备份校准数据</button>
         </div>
       </section>
       <section class="card links">
