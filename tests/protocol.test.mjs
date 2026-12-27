@@ -268,3 +268,38 @@ test('WebUSB rejects foreign endpoints and handles late chooser cancellation',as
   await assert.rejects(pending,{code:'CANCELLED'});
   assert.equal(closes(),1);
 });
+
+test('WebUSB recovers transient IN, clears only stalled endpoints and bounds persistent errors', async()=>{
+  const {usb,device}=usbFixture();
+  const cleared=[];
+  let reads=0, gaps=0;
+  device.clearHalt=async (...args)=>cleared.push(args);
+  device.transferIn=async()=>{
+    if (++reads===1) throw new DOMException('A transfer error has occurred.','NetworkError');
+    if (reads===2) return {status:'stall'};
+    return {status:'ok',data:new DataView(Uint8Array.of(1,2,3).buffer)};
+  };
+  const transport=await WebUsbTransport.request({usb});
+  transport.onReadGap=()=>gaps++;
+  assert.deepEqual(await transport.read(),Uint8Array.of(1,2,3));
+  assert.equal(gaps,2);
+  device.transferOut=async()=>({status:'stall',bytesWritten:0});
+  await assert.rejects(transport.write(Uint8Array.of(1)),{code:'USB_OUT_INTERRUPTED'});
+  assert.deepEqual(cleared,[['in',1],['out',2]]);
+  device.transferIn=async()=>{reads++;throw new DOMException('transfer error','NetworkError')};
+  await assert.rejects(transport.read(),{code:'USB_READ_FAILED'});
+  assert.equal(reads,7);
+  await transport.close();
+});
+
+test('WebUSB cancellation stops recovery before another IN transfer',async()=>{
+  const {usb,device}=usbFixture();
+  let reads=0;
+  device.transferIn=async()=>{reads++;throw new DOMException('transfer error','NetworkError')};
+  const transport=await WebUsbTransport.request({usb});
+  const read=transport.read();
+  await new Promise(resolve=>setTimeout(resolve,5));
+  await transport.close();
+  assert.equal(await read,null);
+  assert.equal(reads,1);
+});

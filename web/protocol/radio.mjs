@@ -74,6 +74,7 @@ export class RadioSession {
     this.profile = transport.protocolProfile;
     this.parser = new FrameStreamParser({ ...this.profile, direction: 'response',
       onError: error => { this.lastFrameError = error; } });
+    if (transport.kind === 'usb') transport.onReadGap = () => this.parser.reset();
     this.stream = new ReportStream(mode, onReport);
     this.channelNames=new Map();
     this.sessionId = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
@@ -157,7 +158,22 @@ export class RadioSession {
       const reply = new Promise((resolve, reject) => {
         this.pending = { command, match, resolve, reject };
       });
-      const sent = Promise.resolve().then(() => this.writeFrame(frame));
+      const sent = Promise.resolve().then(async () => {
+        try {
+          await this.writeFrame(frame);
+        } catch (error) {
+          if (error.code!=='USB_OUT_INTERRUPTED' || this.transport.kind!=='usb') throw error;
+          // A failed host transfer may have reached the radio. Only HELLO
+          // and releasing the same PTT lease may be written again.
+          if (command===COMMAND.HELLO_REPLY && optional) return;
+          if (command!==0x07d9 || !optional || body.length!==12) throw error;
+          if (body[9]===8 && body[10]===21 && body[11]===0x53) {
+            if (this.pending) await this.writeFrame(frame);
+          }
+          // For DOWN, KEEP and reads, wait for a possible late reply.
+          // A missed ACK follows the panel's normal release/timeout path.
+        }
+      });
       let sentReply = reply;
       if (optional) {
         // Probing an older firmware may produce no reply. Finish writing
@@ -205,6 +221,14 @@ export class RadioSession {
       for (let attempt = 0; attempt < 2 && !response; attempt++) {
         response = await this.request(hello, COMMAND.HELLO_REPLY, undefined, {optional: true});
         if (!response) this.parser.reset();
+      }
+    }
+    if (this.transport.kind === 'usb') {
+      for (const replyMs of [500,900]) {
+        response=await this.request(hello,COMMAND.HELLO_REPLY,undefined,{optional:true,replyMs});
+        if (response) break;
+        this.parser.reset();
+        await new Promise(resolve=>setTimeout(resolve,120));
       }
     }
     const identity = parseHelloReply(response ?? await this.request(hello, COMMAND.HELLO_REPLY));

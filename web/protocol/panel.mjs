@@ -25,6 +25,7 @@ export class Handset {
     this.shortPages = false;
     this.partial = null;
     this.wireless = session.transport.kind === 'ble';
+    this.usb = session.transport.kind === 'usb' || session.transport.kind === 'serial';
     this.held = false;
     this.pendingUp = false;
     this.sentDown = false;
@@ -131,7 +132,8 @@ export class Handset {
     // A PTT refresh can preempt any quarter. Resume at the next one if
     // the firmware's page digest still matches the one we started with.
     if (this.partial?.page !== page || this.partial.digest !== digest)
-      this.partial = {page, digest, pixels: new Uint8Array(PAGE_SIZE), part: this.shortPages ? 0 : -1};
+      this.partial = {page, digest, pixels: new Uint8Array(PAGE_SIZE),
+        part: this.shortPages || (this.usb && this.held) ? 0 : -1};
     const pending = this.partial;
     let tries = 0;
     while (pending.part < 4) {
@@ -142,7 +144,7 @@ export class Handset {
       if (!body) {
         if (this.held || this.pttDue) return null;
         if (++tries >= 3) throw Error(`读屏第 ${page + 1} 页超时，请重新连接手台。`);
-        if (this.wireless && part < 0) pending.part = 0;
+        if (part < 0) pending.part = 0;
         continue;
       }
       if (!body[2] && body[3] === 1 && body.length === 132) {
@@ -151,7 +153,7 @@ export class Handset {
       }
       if (part < 0 || body[2] || body[3] !== 3 || body.length !== 36)
         throw Error('手台屏幕数据长度或版本错误。');
-      this.shortPages = true;
+      if (!this.usb || !this.held) this.shortPages = true;
       pending.pixels.set(body.subarray(4), part * 32);
       pending.part++;
       tries = 0;
@@ -268,6 +270,12 @@ export class Handset {
       if (stroke && stroke.key !== PTT) this.nextKey = performance.now() + (stroke.held ? 1450 : 140);
       const checks = new DataView(table.buffer, table.byteOffset, table.byteLength);
       if (stroke?.key === PTT) this.draw(this.pixels);
+      // Keep the USB bus quiet while the PA switches on. KEEP provides
+      // fresh digests, so another directory poll during TX is redundant.
+      if (this.usb && this.held && !this.talking) {
+        if (!this.pttDue) await this.pause(Math.max(1,this.nextHold-performance.now()));
+        continue;
+      }
       let changed = false;
       for (let page = 0; page < DIRECTORY; page++) {
         const digest = checks.getUint16(2 * page, true);
@@ -282,7 +290,8 @@ export class Handset {
       }
       this.ready = true;
       if (changed || (stroke && stroke.key !== PTT && !this.queue.length && !this.busy)) this.draw(this.pixels);
-      if (!this.pttDue) await this.pause(this.queue.length ? 15 : this.session.mirrorAudio && !this.held ? 180 : this.wireless ? 55 : 65);
+      if (!this.pttDue) await this.pause(this.usb && this.held ? Math.max(1,this.nextHold-performance.now())
+        : this.queue.length ? 15 : this.session.mirrorAudio && !this.held ? 180 : this.wireless ? 55 : 65);
     }
   }
 

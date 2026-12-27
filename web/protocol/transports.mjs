@@ -281,17 +281,46 @@ export class WebUsbTransport {
     assertOpen(this);
     const scope = this.scope;
     try {
-      const result = usbResult(await scope.wait(() => this.device.transferIn(1, 64)), '读取');
-      return result.data ? bytes(result.data).slice() : new Uint8Array();
+      for (let attempt=0; ; attempt++) {
+        try {
+          const result = usbResult(await scope.wait(() => this.device.transferIn(1, 64)), '读取');
+          return result.data ? bytes(result.data).slice() : new Uint8Array();
+        } catch (error) {
+          if (attempt>=3 || !await this.recover(scope,'in',error,attempt))
+            throw new ProtocolError('USB 读取中断（EP81），请松开 PTT 后重新连接。','USB_READ_FAILED');
+          // A partial multi-packet response must not consume the next reply.
+          this.onReadGap?.();
+        }
+      }
     } catch (error) {
       if (scope.normalClose && error === scope.error) return null;
+      if (!scope.active) throw scope.error;
       throw error;
     }
+  }
+  async recover(scope,direction,error,attempt) {
+    scope.guard();
+    if (this.device.opened===false) return false;
+    const stalled=error.details?.status==='stall';
+    if (!stalled && error.name!=='NetworkError') return false;
+    if (stalled) {
+      if (!this.device.clearHalt) return false;
+      await scope.wait(()=>this.device.clearHalt(direction,direction==='in'?1:2));
+    }
+    await scope.wait(()=>new Promise(resolve=>setTimeout(resolve,[18,45,90][attempt])));
+    return true;
   }
   async write(value) {
     assertOpen(this);
     const data = bytes(value).slice();
-    usbResult(await this.scope.wait(() => this.device.transferOut(2, data)), '写入', data.length);
+    const scope = this.scope;
+    try {
+      usbResult(await scope.wait(() => this.device.transferOut(2, data)), '写入', data.length);
+    } catch (error) {
+      if (await this.recover(scope,'out',error,0))
+        throw new ProtocolError('USB 写入中断（EP02）','USB_OUT_INTERRUPTED');
+      throw error;
+    }
   }
   async close() {
     const scope = this.scope;

@@ -104,11 +104,12 @@ await page.exposeFunction('writeRadio', async data => {
   }
   await fixture.send(Buffer.from(data).toString('hex'));
 });
-await page.addInitScript(({withoutResponse, serial, webusb}) => {
+await page.addInitScript(({withoutResponse, serial, webusb, usbFaults}) => {
   if (webusb) {
     const check = ok => {if (!ok) throw Error('错误的 WebUSB 调用')};
     const usb = new EventTarget();
     globalThis.serialTest={choosers:0, opens:0, closes:0, claims:[], requests:[]};
+    Object.assign(serialTest,{hello:0,down:0,up:0,tx:false,quarters:0,full:0,inFaults:0});
     let next;
     const packets=[];
     const device = {
@@ -138,12 +139,40 @@ await page.addInitScript(({withoutResponse, serial, webusb}) => {
       },
       async transferOut(endpoint, data) {
         check(endpoint===2 && this.opened && data.length<=64);
+        const cmd=(data[4]^0x16)|((data[5]^0x6c)<<8);
+        if (usbFaults && cmd===0x2bc && ++serialTest.hello<=2)
+          throw new DOMException('A transfer error has occurred.','NetworkError');
+        if (usbFaults && cmd===0x7d8) {
+          const key=data[14]^0xd5, flag=data[15]^0x40, page=data[13]^0x35;
+          if (key===21 && flag===0x51) {
+            serialTest.down++;
+            serialTest.tx=true;
+            if(serialTest.failDown){
+              serialTest.failDown=false;
+              serialTest.drop=true;
+              await globalThis.writeRadio([...data]);
+              throw new DOMException('A transfer error has occurred.','NetworkError');
+            }
+          }
+          if(key===21 && flag===0x53) {
+            serialTest.tx=false;
+            if(++serialTest.up===1) throw new DOMException('A transfer error has occurred.','NetworkError');
+          }
+          if(page<8 && serialTest.tx) {
+            if(flag>=0x80)serialTest.quarters++;else serialTest.full++;
+          }
+        }
         await globalThis.writeRadio([...data]);
         return {status:'ok',bytesWritten:data.length};
       },
       async transferIn(endpoint, length){
         check(endpoint===1 && length===64 && this.opened && !next);
         const arr=packets.shift() ?? await new Promise(resolve=>{next=resolve;});
+        if (usbFaults && serialTest.tx && !serialTest.inFaults) {
+          serialTest.inFaults++;
+          packets.unshift(arr);
+          throw new DOMException('A transfer error has occurred.','NetworkError');
+        }
         const data=Uint8Array.from([0,...arr,0]);
         return {status:'ok',data:new DataView(data.buffer,1,arr.length)};
       },
@@ -160,6 +189,7 @@ await page.addInitScript(({withoutResponse, serial, webusb}) => {
     };
     globalThis.queueRadio=data=>{
       if(!device.opened)return;
+      if(serialTest.drop){serialTest.drop=false;return;}
       if(!next)packets.push(data);else{const resolve=next;next=null;resolve(data);}
     };
     Object.defineProperty(navigator,'serial',{value:undefined});
@@ -207,7 +237,7 @@ await page.addInitScript(({withoutResponse, serial, webusb}) => {
     async getPrimaryService() { return { getCharacteristic: async uuid => uuid.startsWith('0000fff2') ? tx : rx }; },
   };
   Object.defineProperty(navigator, 'bluetooth', { value: { requestDevice: async () => device } });
-}, {withoutResponse, serial, webusb});
+}, {withoutResponse, serial, webusb, usbFaults:flags.includes('--usb-faults')});
 
 try {
   await fixture.ready;
@@ -338,6 +368,24 @@ try {
     await page.mouse.up();
     assert.equal(presses, before + 1);
     await fixture.send('ptt-released');
+  }
+  if(webusb && flags.includes('--usb-faults')){
+    const state=await page.evaluate(()=>serialTest);
+    assert.equal(state.hello,3);
+    assert.equal(state.inFaults,1);
+    assert.equal(state.down,2);
+    assert.equal(state.up,3);
+    assert.ok(state.quarters>0);
+    assert.equal(state.full,0);
+    await page.waitForTimeout(250);
+    await page.evaluate(()=>{serialTest.failDown=true});
+    await page.mouse.down();
+    await page.waitForFunction(()=>document.getElementById('sim-status').textContent.includes('PTT 回执超时'));
+    await page.waitForTimeout(420);
+    await page.mouse.up();
+    assert.equal(await page.evaluate(()=>serialTest.down),3);
+    await fixture.send('ptt-released');
+    await page.waitForTimeout(350);
   }
   if (serial) {
     await fixture.send('battery-low');
