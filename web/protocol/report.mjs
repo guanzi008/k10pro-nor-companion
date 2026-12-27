@@ -62,7 +62,7 @@ export function decodeReport(frame) {
 export function stockReport(payload) {
   if (payload.length < 4) return null;
   const length = payload[0] | payload[1] << 8;
-  if (length < 16 || length > 128 || 4 + length > payload.length) return null;
+  if (length < 16 || length > 236 || 4 + length > payload.length) return null;
   return decodeReport(payload.subarray(4, 4 + length));
 }
 
@@ -115,4 +115,15 @@ export class ReportStream {
       this.pending.push(octet);
     } else this.active = false;
   }
+}
+
+export function networkReport(line) {
+  if(typeof line!=='string' || line.length>1024 || /[\r\n\0]/.test(line)) return null;
+  const m=/^([a-z0-9]{1,6}(?:-\d{1,2})?)>([^,:]+)[^:]*:(.+)$/i.exec(line);
+  if(!m) return null;
+  const [,source,destination,info]=m;
+  const a=/\/A=(\d{6})/.exec(info);
+  return { type:'aprs', origin:'网络', source,destination,info,
+    message:info[0]===':' && info[10]===':'?info.slice(11):null,
+    altitude:a ? Number(a[1])*.3048:null, ...aprsPosition(info) };
 }

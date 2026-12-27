@@ -10,6 +10,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     private let notifyUUID = CBUUID(string: "FFF3")
     private lazy var central = CBCentralManager(delegate: self, queue: .main)
     private let sensors = NavigationSensors()
+    private let stations = Stations()
     private var usb: USBLink?
     private var session: String?
     private var connectId: Int?
@@ -38,6 +39,12 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == "k10app",
               message.frameInfo.request.url?.host == "workbench",
               let request = message.body as? [String: Any], let action = request["action"] as? String else { return }
+        if action == "aprs-connect" { stations.connect(request); return }
+        if action == "aprs-close" { stations.close("已停止订阅"); return }
+        if action == "map" {
+            if let web, let pins=request["stations"] as? [[String:Any]] {stations.present(pins,from:web)}
+            return
+        }
         if action == "phone-fix" { sensors.locate(); return }
         if action == "pointing" { sensors.point(request["enabled"] as? Bool == true); return }
         if action.hasPrefix("file-") { acceptMedia(action, request); return }
@@ -218,6 +225,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     }
 
     func observeBackground() {
+        stations.output = { [weak self] event in self?.signal("k10-aprs",event) }
         sensors.output = { [weak self] event in self?.signal("k10-sensors", event) }
         sensors.orientation = { [weak self] in self?.web?.window?.windowScene?.interfaceOrientation ?? .portrait }
         backgroundObserver = NotificationCenter.default.addObserver(
@@ -229,6 +237,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
 
     func cancelOrbitRequest() {
         sensors.point(false)
+        stations.close()
         orbitTask?.cancel()
         orbitTask = nil
         if let observer = backgroundObserver { NotificationCenter.default.removeObserver(observer) }

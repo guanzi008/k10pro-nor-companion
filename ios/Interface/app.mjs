@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { bindStations } from './stations.mjs';
 import { bindSettings } from './settings.mjs';
 import { RadioSession } from './protocol/radio.mjs';
 import { MobileBluetooth } from './protocol/mobile.mjs';
@@ -22,6 +23,7 @@ const livePanel = bindLivePanel(el, showStatus);
 const channelsPanel = bindChannels(el, showStatus, livePanel.safeToEdit);
 const satellitePanel = bindSatellitePanel(el, showStatus, livePanel);
 
+const stations=bindStations(el,livePanel,displayReport,showStatus);
 const settingsPanel=bindSettings(el,showStatus,livePanel,displayReport);
 function updateConnection() {
   ble.disabled = Boolean(active || opening || !MobileBluetooth.available);
@@ -58,6 +60,7 @@ function filterReport(entry) {
 }
 
 function displayReport(report) {
+  stations.remember(report);
   const entry = document.createElement('li');
   const title = document.createElement('strong');
   const receivedAt = report.at ? new Date(report.at).toLocaleString('zh-CN',{hour12:false}) : new Date().toLocaleTimeString('zh-CN',{hour12:false});
@@ -89,7 +92,7 @@ function displayReport(report) {
   reports.prepend(entry);
   if (reports.children.length > 100) reports.lastElementChild.remove();
   el('clear').disabled = false;
-  reportStatus.textContent = '正在接收手台上报';
+  reportStatus.textContent = report.origin ? '最新记录 · '+report.origin : '正在接收手台上报';
 }
 
 async function connect(transportKind) {

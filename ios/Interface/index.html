@@ -156,6 +156,20 @@
           </select><button id="clear" class="secondary" type="button" disabled>清空记录</button></div>
         </div>
         <p id="report-status" class="hint" role="status">蓝牙连接后接收手台上报。</p>
+        <div class="buttons"><button type="button" id="station-map" disabled>台站地图</button>
+          <label>保留<select id="station-age"><option value="30">30 分钟</option><option selected value="120">2 小时</option><option value="1440">24 小时</option><option value="0">全部</option></select></label>
+        </div>
+        <details class="subpanel"><summary>订阅 APRS-IS</summary>
+          <form id="network-form" class="control-grid">
+            <label>呼号<input id="network-call" maxlength="9" autocapitalize="characters" placeholder="呼号-SSID" required></label>
+            <label>半径 km<input id="network-radius" type="number" value="50" min="1" max="500" required></label>
+            <label class="span-all">服务器<select id="network-host"><option>rotate.aprs2.net</option><option>asia.aprs2.net</option><option>euro.aprs2.net</option><option>noam.aprs2.net</option></select></label>
+            <label>中心纬度<input id="network-lat" type="number" min="-90" max="90" step="any" required></label>
+            <label>中心经度<input id="network-lon" type="number" min="-180" max="180" step="any" required></label>
+            <div class="buttons span-all"><button id="network-fix" type="button" class="secondary">用手台位置</button><button id="network-action">订阅</button></div>
+          </form>
+          <p id="network-state" class="hint">订阅时将呼号、中心坐标与半径发送给所选服务器。仅接收。</p>
+        </details>
         <ol id="reports" class="reports"></ol>
       </section>
       <section class="card" aria-labelledby="satellite-title"><h2 id="satellite-title">卫星过境</h2>
