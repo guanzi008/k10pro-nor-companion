@@ -8,6 +8,7 @@
 body { margin: 0; min-width: 280px; }
 header, nav, .toolbar, .switch { display: flex; align-items: center; }
 header {
+  flex-wrap: wrap;
   max-width: 1030px;
   margin: auto;
   justify-content: space-between;
