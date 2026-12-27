@@ -28,14 +28,14 @@ data class PassQuality(
     companion object {
         const val USABLE_EL_DEG = 10.0
 
-        fun rate(pass: SatellitePass, obsLat: Double, obsLon: Double): PassQuality {
+        fun rate(pass: SatellitePass, obsLat: Double, obsLon: Double, altKm: Double = 0.05): PassQuality {
             val stepMs = 15_000L
             var above = 0.0
             var usable = 0.0
             var peak = pass.maxElevationDeg
             var t = pass.aosMs
             while (t <= pass.losMs) {
-                val la = SatelliteEngine.lookAngle(pass.satellite, t, obsLat, obsLon)
+                val la = SatelliteEngine.lookAngle(pass.satellite, t, obsLat, obsLon, altKm)
                 if (la != null && la.elevationDeg >= 0.0) {
                     above += stepMs / 1000.0
                     peak = max(peak, la.elevationDeg)

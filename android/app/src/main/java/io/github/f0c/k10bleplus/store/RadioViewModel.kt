@@ -26,6 +26,7 @@ import io.github.f0c.k10bleplus.protocol.K10StockSettings
 import io.github.f0c.k10bleplus.protocol.readU16LE
 import io.github.f0c.k10bleplus.protocol.readU32LE
 import io.github.f0c.k10bleplus.sat.AmateurSatellite
+import io.github.f0c.k10bleplus.sat.Observer
 import io.github.f0c.k10bleplus.sat.SatelliteEngine
 import io.github.f0c.k10bleplus.sat.SatellitePass
 import io.github.f0c.k10bleplus.sat.SatelliteTracker
@@ -195,9 +196,13 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
-    // Phone location. Shanghai only centres the map until there is a fix: hasPhoneFix says whether
-    // the position is real, nothing else may leave the phone.
+    // The initial map centre is not a satellite observer position.
     private var hasPhoneFix = false
+    private var phoneFixTime = 0L
+    private val _satelliteObserver = MutableStateFlow<Observer?>(null)
+    val satelliteObserver = _satelliteObserver.asStateFlow()
+    private var passJob: Job? = null
+    private var forecastOrigin: Observer? = null
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) = takeLocation(location)
         override fun onProviderEnabled(provider: String) {}
@@ -241,7 +246,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         context = application,
         isConnected = { _liveReady.value },
         isBusy = { _isBusy.value },
-        getObserver = { observerPosition() },
+        getObserver = { _satelliteObserver.value },
         getAudioPrefs = { Triple(audio.wanted.value, audio.record.value, audio.sstv.value) },
         applyAudioPrefs = { want, rec, sstv ->
             audio.setRecord(rec)
@@ -308,6 +313,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             _liveReady.value = false
             _radioGps.value = null
             radioGpsReceivedAt = 0L
+            updateSatelliteObserver()
             _reportMode.value = 0
             _shortwave.value = null
             tuneRevision++
@@ -394,6 +400,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     @SuppressLint("MissingPermission")
     fun refreshPhoneLocation() {
+        updateSatelliteObserver()
         try {
             val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as LocationManager
             val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
@@ -401,7 +408,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             for (p in providers) {
                 if (p != LocationManager.PASSIVE_PROVIDER) {
                     // again for the same listener and provider: replaces the earlier request
-                    try { lm.requestLocationUpdates(p, 60_000L, 50f, locationListener, Looper.getMainLooper()) } catch (_: Exception) { }
+                    try { lm.requestLocationUpdates(p, 60_000L, 0f, locationListener, Looper.getMainLooper()) } catch (_: Exception) { }
                 }
                 val loc = try { lm.getLastKnownLocation(p) } catch (_: Exception) { null }
                 if (loc != null && (best == null || loc.time > best.time)) best = loc
@@ -413,13 +420,13 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun takeLocation(loc: Location) {
-        val first = !hasPhoneFix
+        if (loc.time < phoneFixTime) return
+        phoneFixTime = loc.time
         _phoneLat.value = loc.latitude
         _phoneLon.value = loc.longitude
         _phoneAlt.value = loc.altitude
         hasPhoneFix = true
-        if (!first) return
-        recomputePasses()
+        updateSatelliteObserver()
     }
 
     private suspend fun shakeHands(): String =
@@ -473,10 +480,28 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun updateRadioGps(fix: Stock53.Gps?) {
         if (fix != null) radioGpsReceivedAt = System.currentTimeMillis()
-        val previous = _radioGps.value
         _radioGps.value = fix
-        if (fix != null && (previous == null || abs(previous.latitude - fix.latitude) > 0.01 ||
-            abs(previous.longitude - fix.longitude) > 0.01)) recomputePasses()
+        updateSatelliteObserver()
+    }
+
+    private fun updateSatelliteObserver() {
+        val now = System.currentTimeMillis()
+        val radio = _radioGps.value
+        val next = when {
+            radio != null && now-radioGpsReceivedAt in 0..120_000L ->
+                Observer(radio.latitude, radio.longitude, radio.altitude?.toDouble() ?: 0.0, true)
+            hasPhoneFix && now-phoneFixTime in 0..1_800_000L ->
+                Observer(_phoneLat.value, _phoneLon.value, _phoneAlt.value, false)
+            else -> null
+        }
+        _satelliteObserver.value = next
+        val old = forecastOrigin
+        if (next == null) {
+            passJob?.cancel()
+            forecastOrigin = null
+            _upcomingPasses.value = emptyList()
+        } else if (old == null || old.radio != next.radio || abs(old.lat-next.lat)>0.005 ||
+            abs(old.lon-next.lon)>0.005 || abs(old.altitude-next.altitude)>200) recomputePasses()
     }
 
     private suspend fun startAudioStreamNow() {
@@ -610,6 +635,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         pollingJob = viewModelScope.launch {
             while (isActive) {
                 delay(2500L)
+                updateSatelliteObserver()
                 if (ble.canReadStock && !_isBusy.value && !ble.hasRecentAudioTraffic) {
                     refreshTelemetryOnce()
                 }
@@ -1156,8 +1182,16 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             _tleUpdating.value = true
             try {
                 val norads = _satellites.value.map { it.noradId }.toSet()
-                val fetched = SatelliteEngine.fetchTles(norads)
-                tracker.refreshAmsatStatus()
+                val current = _satellites.value.associateBy { it.noradId }
+                val fetched = SatelliteEngine.fetchTles(norads).filter { (id, pair) ->
+                    val previous = current.getValue(id)
+                    val updated = previous.copy(tle1=pair.first,tle2=pair.second)
+                    val now = System.currentTimeMillis()
+                    val priorEpoch = SatelliteEngine.tleEpochMs(previous) ?: Long.MIN_VALUE
+                    val epoch = SatelliteEngine.tleEpochMs(updated) ?: return@filter false
+                    SatelliteEngine.isCurrent(updated,now) &&
+                        (epoch >= priorEpoch || !SatelliteEngine.isCurrent(previous,now))
+                }
                 if (fetched.isNotEmpty()) {
                     val editor = tlePrefs.edit()
                     fetched.forEach { (id, pair) ->
@@ -1173,6 +1207,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     appendLog("Updated TLEs for ${fetched.size} satellites")
                 }
                 recomputePasses()
+                tracker.refreshAmsatStatus()
+                recomputePasses()
             } finally {
                 _tleUpdating.value = false
             }
@@ -1186,16 +1222,22 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun recomputePasses() {
-        viewModelScope.launch {
-            val filteredSats = _satellites.value.filter { tracker.isListed(it.noradId) }
-            val (latitude, longitude) = observerPosition()
+        val site = _satelliteObserver.value ?: return
+        passJob?.cancel()
+        forecastOrigin = site
+        passJob = viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val filteredSats = _satellites.value.filter { tracker.isListed(it.noradId) &&
+                SatelliteEngine.isCurrent(it, now) }
+            val (latitude, longitude) = site
             val passes = withContext(Dispatchers.Default) {
                 SatelliteEngine.predictPasses(
                     satellites = filteredSats,
                     obsLat = latitude,
                     obsLon = longitude,
                     hours = _satForecastHours.value,
-                    minElDeg = _satMinElevationDeg.value
+                    minElDeg = _satMinElevationDeg.value,
+                    altKm = site.altitude / 1000.0
                 )
             }
             _upcomingPasses.value = passes

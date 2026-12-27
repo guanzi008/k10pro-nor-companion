@@ -156,6 +156,11 @@ object SatelliteEngine {
     fun tleEpochMs(sat: AmateurSatellite): Long? =
         parseTle(sat.tle1, sat.tle2)?.let { ((it.epochJd-2440587.5)*86_400_000).roundToLong() }
 
+    fun isCurrent(sat: AmateurSatellite, now: Long): Boolean {
+        val epoch = tleEpochMs(sat) ?: return false
+        return now-epoch in -86_400_000L..7*86_400_000L
+    }
+
     private fun gmstRad(jd: Double): Double {
         val t = (jd - 2451545.0) / 36525.0
         var gmstDeg = 280.46061837 + 360.98564736629 * (jd - 2451545.0) + 0.000387933 * t * t - t * t * t / 38710000.0
@@ -213,9 +218,9 @@ object SatelliteEngine {
         return SatelliteLookAngle(az, elev, range, rangeRate)
     }
 
-    fun lookAngle(sat: AmateurSatellite, timeMs: Long, obsLat: Double, obsLon: Double): SatelliteLookAngle? {
+    fun lookAngle(sat: AmateurSatellite, timeMs: Long, obsLat: Double, obsLon: Double, altKm: Double = 0.05): SatelliteLookAngle? {
         val el = parseTle(sat.tle1, sat.tle2) ?: return null
-        return computeLook(el, timeMs, obsLat, obsLon)
+        return computeLook(el, timeMs, obsLat, obsLon, altKm)
     }
 
     fun predictPasses(
@@ -223,7 +228,8 @@ object SatelliteEngine {
         obsLat: Double,
         obsLon: Double,
         hours: Int = 24,
-        minElDeg: Double = 10.0
+        minElDeg: Double = 10.0,
+        altKm: Double = 0.05
     ): List<SatellitePass> {
         val start = System.currentTimeMillis()
         val end = start + hours * 3_600_000L
@@ -235,9 +241,9 @@ object SatelliteEngine {
             val el = parseTle(sat.tle1, sat.tle2) ?: continue
             var t = start
             while (t <= end) {
-                val la = computeLook(el, t, obsLat, obsLon) ?: break
+                val la = computeLook(el, t, obsLat, obsLon, altKm) ?: break
                 if (la.elevationDeg >= 0.0) {
-                    val pass = buildFullPass(sat, el, t, obsLat, obsLon)
+                    val pass = buildFullPass(sat, el, t, obsLat, obsLon, altKm)
                     if (pass != null) {
                         if (pass.maxElevationDeg >= minElDeg) passes.add(pass)
                         t = pass.losMs + 120_000L
@@ -255,20 +261,21 @@ object SatelliteEngine {
         el: NearEarthOrbit,
         seedMs: Long,
         obsLat: Double,
-        obsLon: Double
+        obsLon: Double,
+        altKm: Double
     ): SatellitePass? {
         var aos = seedMs
         var step = 10_000L
         while (step <= 1_800_000L) {
             val t = seedMs - step
-            if ((computeLook(el, t, obsLat, obsLon)?.elevationDeg ?: return null) >= 0.0) aos = t else break
+            if ((computeLook(el, t, obsLat, obsLon, altKm)?.elevationDeg ?: return null) >= 0.0) aos = t else break
             step += 10_000L
         }
         var los = seedMs
         step = 10_000L
         while (step <= 1_800_000L) {
             val t = seedMs + step
-            if ((computeLook(el, t, obsLat, obsLon)?.elevationDeg ?: return null) >= 0.0) los = t else break
+            if ((computeLook(el, t, obsLat, obsLon, altKm)?.elevationDeg ?: return null) >= 0.0) los = t else break
             step += 10_000L
         }
         // Refine the horizon crossing between consecutive ten-second samples.
@@ -277,7 +284,7 @@ object SatelliteEngine {
             var low = below
             repeat(9) {
                 val mid = (high + low) / 2
-                if ((computeLook(el, mid, obsLat, obsLon)?.elevationDeg ?: -90.0) >= 0)
+                if ((computeLook(el, mid, obsLat, obsLon, altKm)?.elevationDeg ?: -90.0) >= 0)
                     high = mid else low = mid
             }
             return high
@@ -291,7 +298,7 @@ object SatelliteEngine {
         var tca = aos
         var sampleT = aos
         while (sampleT <= los) {
-            val la = computeLook(el, sampleT, obsLat, obsLon) ?: return null
+            val la = computeLook(el, sampleT, obsLat, obsLon, altKm) ?: return null
             pts.add(SkyPoint(la.azimuthDeg, la.elevationDeg.coerceAtLeast(0.0)))
             if (la.elevationDeg > maxEl) {
                 maxEl = la.elevationDeg

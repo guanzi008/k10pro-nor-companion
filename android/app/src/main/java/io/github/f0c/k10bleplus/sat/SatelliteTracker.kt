@@ -26,7 +26,7 @@ class SatelliteTracker(
     context: Context,
     private val isConnected: () -> Boolean,
     private val isBusy: () -> Boolean,
-    private val getObserver: () -> Pair<Double, Double>,
+    private val getObserver: () -> Observer?,
     private val getAudioPrefs: () -> Triple<Boolean, Boolean, Boolean>, // wanted, record, sstv
     private val applyAudioPrefs: (wanted: Boolean, record: Boolean, sstv: Boolean) -> Unit,
     private val setAudioSatellite: (name: String?, freq10Hz: Long) -> Unit,
@@ -111,11 +111,11 @@ class SatelliteTracker(
 
     fun ratePasses(passes: List<SatellitePass>) {
         passesAtMs = System.currentTimeMillis()
-        val (lat, lon) = getObserver()
+        val (lat, lon, height) = getObserver() ?: return
         scope.launch(Dispatchers.Default) {
             val map = HashMap<String, PassQuality>(passes.size)
             for (p in passes) {
-                map[p.id] = PassQuality.rate(p, lat, lon)
+                map[p.id] = PassQuality.rate(p, lat, lon, height / 1000)
             }
             _quality.value = map
         }
@@ -140,8 +140,9 @@ class SatelliteTracker(
     fun tune(quiet: Boolean = false) {
         if (!isConnected() || isBusy()) return
         val sat = target ?: return
-        val (lat, lon) = getObserver()
-        val la = SatelliteEngine.lookAngle(sat, System.currentTimeMillis(), lat, lon) ?: return
+        if (!SatelliteEngine.isCurrent(sat,System.currentTimeMillis())) return
+        val (lat, lon, height) = getObserver() ?: return
+        val la = SatelliteEngine.lookAngle(sat, System.currentTimeMillis(), lat, lon, height / 1000) ?: return
         val rx = la.dopplerDownlinkMHz(sat.downlinkMHz)
         lastTuneRxHz = (rx * 1_000_000.0).roundToLong()
         lastTuneAtMs = System.currentTimeMillis()
@@ -196,7 +197,8 @@ class SatelliteTracker(
         if (c != null) {
             if (now >= c.endMs) {
                 disarm()
-            } else if (c.phase == CapturePhase.ARMED && now >= c.startMs && isConnected()) {
+            } else if (c.phase == CapturePhase.ARMED && now >= c.startMs && isConnected() &&
+                getObserver() != null && SatelliteEngine.isCurrent(c.sat,now)) {
                 _capture.value = c.copy(phase = CapturePhase.ACTIVE)
                 target = c.sat
                 setAudioSatellite(c.sat.shortName, (c.sat.downlinkMHz * 100_000.0).roundToLong())
@@ -218,8 +220,13 @@ class SatelliteTracker(
         }
         if (!_tracking.value || !isConnected() || isBusy() || now - lastTuneAtMs < 2000L) return
         val sat = target ?: return
-        val (lat, lon) = getObserver()
-        val la = SatelliteEngine.lookAngle(sat, now, lat, lon) ?: return
+        val site = getObserver()
+        if (site == null || !SatelliteEngine.isCurrent(sat,now)) {
+            lastTuneRxHz = 0L
+            restore()
+            return
+        }
+        val la = SatelliteEngine.lookAngle(sat, now, site.lat, site.lon, site.altitude / 1000) ?: return
         if (la.elevationDeg <= if (_capture.value?.phase == CapturePhase.ACTIVE) -3.0 else 0.0) {
             lastTuneRxHz = 0L
             restore()
