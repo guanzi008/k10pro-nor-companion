@@ -83,7 +83,7 @@ def check_side(android, side, frequency):
             raise AssertionError([(n.get('class'),n.get('text')) for n in tree.iter('node') if n.get('text')])
 
 
-def check_audio(android, start_stream):
+def check_audio(android, start_stream, retune=False):
     def toggle(label, target):
         android.run("shell","uiautomator","dump",UI_DUMP)
         tree = ElementTree.fromstring(android.run("exec-out","cat",UI_DUMP))
@@ -106,20 +106,41 @@ def check_audio(android, start_stream):
     toggle("Receive Audio", True)
     android.find("Monitor on Phone Speaker", timeout=12)
     toggle("Monitor on Phone Speaker", True)
+    if retune:
+        # Locate the step button before starting the timed carrier. On short
+        # screens it may be just above the audio card or below the VFO rows.
+        for attempt in range(6):
+            try:
+                step = android.find("+12.5 kHz",timeout=1)
+                break
+            except AssertionError:
+                android.run("shell","input","swipe","520","840","520","1180","650")
+        else:
+            android.run("shell","input","swipe","520","1550","520","990","680")
+            step = android.find("+12.5 kHz",timeout=3)
+        x,y,r,b = map(int,re.findall(r"\d+",step.get("bounds")))
     start_stream()
+    if retune:
+        time.sleep(2)
+        android.run("shell","input","tap",str((x+r)//2),str((y+b)//2))
+        try:
+            android.find("接收 ",timeout=2,prefix=True)
+        except AssertionError:
+            android.run("shell","input","swipe","520","1700","520","850","580")
     counter = android.find(f"接收 {AUDIO_FRAMES} 帧", timeout=55, prefix=True).get("text")
     assert "丢失 0 帧" in counter and "播放异常" not in counter and "监听" in counter, counter
     print("Audio via Android AudioTrack", counter, flush=True)
     android.find(f"监听 {AUDIO_FRAMES // 25} 秒", timeout=6, contains=True)
     android.run("shell","input","swipe","525","650","525","1880","450")
     android.find("7.60 V")
+    if retune: android.find("435.01250", timeout=6)
     print("Gauge and A/B still displayed after stream", flush=True)
     android.run("shell","input","swipe","525","1850","525","700","400")
     toggle("Receive Audio", False)
     android.find("Off", timeout=8)
 
 
-def exercise(android, apk, address, variant, mtu, write_without_response, missing_hello, saved_only, compact_only, audio):
+def exercise(android, apk, address, variant, mtu, write_without_response, missing_hello, saved_only, compact_only, audio, retune):
     android.run("shell", "am", "force-stop", PACKAGE)
     android.run("install", "-r", "-g", str(apk))
     android.run("shell", "am", "start", "-W", "-n", ACTIVITY)
@@ -141,7 +162,7 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             android.tap(address)
         android.find(identity)
         if not saved_only and not compact_only:
-            android.find("工作台实时状态已同步", timeout=24, contains=True)
+            android.find("工作台实时状态已同步", timeout=38, contains=True)
         if missing_hello:
             print(f"{variant}: lost FFF3 HELLO recovered without a manual reconnect", flush=True)
         mode = "write without response" if write_without_response else "write with response"
@@ -155,7 +176,7 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         check_side(android,"B","145.37500")
         check_side(android,"A","435.00000")
         if audio:
-            check_audio(android, audio)
+            check_audio(android, audio, retune)
             return
         android.tap("Channels")
         android.tap("64")
@@ -180,7 +201,7 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.find("Not Connected")
         android.tap("Reconnect")
         android.find(identity)
-        android.find("工作台实时状态已同步", timeout=24, contains=True)
+        android.find("工作台实时状态已同步", timeout=38, contains=True)
         android.tap("Done & Return")
         check_display(android)
         android.tap("Channels")
@@ -192,8 +213,10 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.run("shell", "am", "force-stop", PACKAGE)
 
 
-async def serve(radio, board, incoming, notify, payload, missing_hello, missing_status, saved_only, audio):
+async def serve(radio, board, incoming, notify, payload, missing_hello, missing_status, saved_only, audio, outage, retune):
     count = 0
+    tuned = False
+    until = None
     while True:
         request, link = await incoming.get()
         board.stdin.write((request + "\n").encode())
@@ -201,6 +224,21 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
         reply = (await board.stdout.readline()).strip()
         if not reply:
             raise RuntimeError("ARM fixture stopped during BLE communication")
+        if retune and reply.startswith(b"abcd0600d107"):
+            assert 0 < count < AUDIO_FRAMES and reply[16:18] == b"00", (count,reply)
+            # The newly selected carrier opens squelch again. Preserve the
+            # complete wire stream, including close/open indications.
+            for op in (b"ticks 5", b"audio-open"):
+                board.stdin.write(op + b"\n")
+                await board.stdin.drain()
+                follow = (await board.stdout.readline()).strip()
+                if follow != b"-":
+                    reply += follow
+            tuned = True
+            print("ARM acknowledged tune during audio at frame",count,flush=True)
+        if tuned and reply.startswith(b"abcd6400b107"):
+            assert int.from_bytes(bytes.fromhex(reply[80:88].decode()),"little")==43501250
+            print("Confirmed 435.01250 MHz from live ARM status",flush=True)
         if reply.startswith(b"abcd1800d907"):
             board.stdin.write(b"wait-side\n")
             await board.stdin.drain()
@@ -209,6 +247,12 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
             print("Dropping first HELLO response", flush=True)
             missing_hello = False
             continue
+        if outage and reply[8:12] in (b"b107",b"db07",b"d002",b"d202"):
+            if until is None:
+                until = time.monotonic() + 17
+            if time.monotonic() < until:
+                print("Simulated empty FFF3", reply[8:12].decode(), flush=True)
+                continue
         if reply.startswith(b"abcd6400b107") and missing_status:
             print("Dropping real-time status response", flush=True)
             missing_status -= 1
@@ -238,6 +282,7 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
                 op = "audio-close" if count == AUDIO_FRAMES else "audio-next"
                 asyncio.get_running_loop().call_at(when, incoming.put_nowait, (op, link))
             elif request == "audio-close":
+                assert not retune or tuned
                 print("Delivered",count,"ARM frames over GATT",flush=True)
 
 
@@ -248,7 +293,7 @@ async def run(args):
     payload = args.mtu - 3
     fixture = Path(__file__).with_name("arm-ble.py")
     board = await asyncio.create_subprocess_exec(
-        sys.executable, fixture, args.archive.resolve(), args.variant, *([] if args.preinstalled else ["--install"]),
+        sys.executable, fixture, args.archive.resolve(), args.variant, "--turnaround", *([] if args.preinstalled else ["--install"]),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     try:
         async with await open_transport(f"tcp-client:127.0.0.1:{args.hci_port}") as hci:
@@ -309,14 +354,17 @@ async def run(args):
             ])))
             bridge = asyncio.create_task(serve(radio, board, incoming, notify, payload, args.drop_first_hello,
                                                100 if args.saved_only or args.compact_only else args.drop_status,
-                                               args.saved_only, args.audio))
+                                               args.saved_only, args.audio, args.outage, args.retune))
             test = asyncio.create_task(asyncio.to_thread(
                 exercise, android, args.apk, address, args.variant, args.mtu,
-                args.without_response, args.drop_first_hello, args.saved_only, args.compact_only, start_stream if args.audio else None))
+                args.without_response, args.drop_first_hello, args.saved_only, args.compact_only, start_stream if args.audio else None, args.retune))
             try:
                 done, _ = await asyncio.wait((bridge, test), return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     task.result()
+                if args.outage:
+                    assert len(active) == 1, "unexpected reconnect during telemetry outage"
+                    print("Telemetry restored on original GATT link",flush=True)
                 if args.stall_write or args.stall_audio_poll:
                     assert stalled and len(active) >= 2, "No fresh link after stalled write"
                     print("Recovered stalled FFF2 on a new GATT connection", flush=True)
@@ -341,6 +389,8 @@ if __name__ == "__main__":
     parser.add_argument("--stall-write", action="store_true")
     parser.add_argument("--stall-audio-poll", action="store_true")
     parser.add_argument("--preinstalled", action="store_true")
+    parser.add_argument("--retune", action="store_true")
+    parser.add_argument("--outage", action="store_true")
     parser.add_argument("--drop-first-hello", action="store_true")
     parser.add_argument("--drop-first-status", dest="drop_status", action="store_const", const=1, default=0)
     parser.add_argument("--drop-status", type=int, choices=range(4), default=0)
@@ -349,6 +399,8 @@ if __name__ == "__main__":
     mode.add_argument("--compact-only", action="store_true")
     mode.add_argument("--audio", action="store_true")
     options = parser.parse_args()
+    if options.retune and not options.audio:
+        parser.error("--retune requires --audio")
     if options.stall_audio_poll and not options.audio:
         parser.error("--stall-audio-poll requires --audio")
     if (options.stall_audio_poll or options.stall_write) and options.without_response:

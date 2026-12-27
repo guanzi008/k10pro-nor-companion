@@ -130,8 +130,26 @@ if "--panel" in sys.argv:
     if "--serial" in sys.argv:
         port = attach_usb(sys.argv[1], board)
 
+serial = "--serial" in sys.argv
 if install:
     print("# ready", flush=True)
+
+# Model BLE module direction switching at the UART boundary. Do not
+# count sleeps after the first transmitted byte or on a prior request.
+if "--turnaround" in sys.argv:
+    def note_delay(cpu, *_):
+        global waited
+        waited += cpu.reg_read(UC_ARM_REG_R0)
+
+    def check_turnaround(cpu, *_):
+        cmd = board.u32(cpu.reg_read(UC_ARM_REG_R0)) & 65535
+        if cmd in (0x02bd,0x02c4,0x02c6,0x02d0,0x02d2,0x07b1,0x07db,0x07d1,0x07d3,0x07d7,0x07d9,0x07e1):
+            assert waited >= 30, (hex(cmd), waited)
+
+    waited = 0
+    for pc, callback in ((0x0801d880,note_delay), (0x0801b370,check_turnaround)):
+        board.uc.hook_add(UC_HOOK_CODE,callback,begin=pc,end=pc)
+
 
 
 def audio_open():
@@ -142,11 +160,13 @@ def audio_open():
     assert not any(board.get(0x20000000+i) for i in (0xb6,0x87,0xc4))
     board.loop(irq=4)
     for _ in range(25):
-        if board.data: break
+        if (port.tx[1] if serial else board.data): break
         board.loop()
     assert board.get(0x2000019a) == 4 and board.get(RF_AUDIO) == 1
-    assert board.data.startswith(bytes.fromhex("abcd1000e207")), "missing squelch-open event"
-    return drain()
+    wire = drain()
+    cmd = bytes(x ^ r.XOR[i] for i,x in enumerate(wire[4:6])) if serial else wire[4:6]
+    assert cmd == bytes.fromhex("e207"), ("missing squelch-open event",wire[:12])
+    return wire
 
 
 def audio_frame():
@@ -173,6 +193,14 @@ def audio_blocks():
 
 
 def drain():
+    if serial:
+        for _ in range(8):
+            if not port.registers[1][1] & 1: break
+            port.complete_in(1)
+        assert not port.registers[1][1] & 1
+        wire = bytes(port.tx[1])
+        port.tx[1].clear()
+        return wire
     wire = bytes(board.data)
     board.data.clear()
     return wire
@@ -194,6 +222,7 @@ if "--serial" not in sys.argv:
     link_state(True)
 
 for line in sys.stdin:
+    waited = 0
     item = line.strip()
     if item == "rx-open":
         board.loop(irq=4)
@@ -233,6 +262,9 @@ for line in sys.stdin:
     elif item == "local-menu":
         board.key(17)
         reply = drain()
+    elif item == "aprs-rx":
+        board.report(bytes.fromhex("82a0a4a64040e09c60868298986103f0") + b"!4000.00N/11600.00E>TEST")
+        reply = drain()
     elif item == "audio-open":
         reply = audio_open()
     elif item == "audio-next":
@@ -250,6 +282,7 @@ for line in sys.stdin:
         reply = link_state(True)
     elif "--serial" in sys.argv:
         reply = port.transfer(bytes.fromhex(item)) or b""
+        port.tx[1].clear()
     else:
         # Feed the UART DMA ring just as a forwarding BLE module would do.
         # Keep the firmware's own CRC and packet length untouched on return.

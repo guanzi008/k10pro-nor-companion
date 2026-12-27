@@ -29,7 +29,7 @@ class Stock53ArmTest {
         assertTrue(fixture.exists())
         val install = System.getenv("K10_ARM_INSTALL") == "1"
         for (variant in listOf("main", "mainDirect")) {
-            val args = listOf(executable, fixture.path, archivePath, variant)
+            val args = listOf(executable, fixture.path, archivePath, variant, "--turnaround")
             val cpu = ProcessBuilder(if (install) args + "--install" else args)
                 .redirectError(ProcessBuilder.Redirect.INHERIT).start()
             try {
