@@ -46,6 +46,10 @@ internal class InstallerUi {
     }
 }
 
+private fun WebView.attachInstaller(bridge: InstallerBridge) {
+    addJavascriptInterface(bridge, "K10Installer")
+}
+
 private class InstallerBridge(
     private val vm: RadioViewModel, private val ui: InstallerUi,
     private val scope: CoroutineScope, val navigate:(String)->Unit,
@@ -182,7 +186,7 @@ internal fun InstallerView(vm:RadioViewModel,ui:InstallerUi,tab:String,modifier:
             Toast.makeText(activity,if(ok)"文件已保存" else "保存失败",Toast.LENGTH_SHORT).show()
         }
     }
-    val bridge=remember {
+    val bridge: InstallerBridge = remember {
         InstallerBridge(vm,ui,scope,{route(it)},{url->
             if(url.startsWith("https://"))runCatching {activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}
                 .onFailure {vm.appendLog("请安装浏览器后打开链接")}
@@ -235,7 +239,7 @@ internal fun InstallerView(vm:RadioViewModel,ui:InstallerUi,tab:String,modifier:
                     return true
                 }
             }
-            addJavascriptInterface(bridge,"K10Installer")
+            attachInstaller(bridge)
             ui.view=this
             loadUrl(ORIGIN+"index.html?edition=workbench&tab="+tab)
         }

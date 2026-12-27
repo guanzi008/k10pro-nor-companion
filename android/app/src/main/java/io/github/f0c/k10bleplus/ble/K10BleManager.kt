@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -177,15 +178,12 @@ class K10BleManager(private val context: Context) {
     internal suspend fun claimInstaller(): CdcPort = withContext(Dispatchers.Main.immediate) {
         check(installerOpen == null && installerPort == null && usbPending == null) { "手台正在连接" }
         val result = CompletableDeferred<CdcPort>()
-        disconnect()
-        installerOpen = result
-        connectUsb()
         try {
-            if (usbPending == null && !result.isCompleted)
-                error((_state.value as? BleConnectionState.Error)?.message ?: "未找到 USB 手台")
+            requestUsb(result)
             withTimeoutOrNull(35000) { result.await() } ?: error("USB 授权超时")
         } catch (e: Exception) {
-            if (installerOpen === result || installerPort != null) disconnect()
+            if (installerOpen === result && usbRequest != null) cancelUsbRequest("USB 授权已取消")
+            else if (installerOpen === result || installerPort != null) disconnect()
             throw e
         }
     }
@@ -194,6 +192,7 @@ class K10BleManager(private val context: Context) {
     }
     @Volatile private var generation = 0L
     private var usbRequest: PendingIntent? = null
+    private var permissionId = 0L
     val isUsb: Boolean get() = usb != null
     @Volatile var usbPanel = false
         private set
@@ -249,19 +248,22 @@ class K10BleManager(private val context: Context) {
             if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
                 @Suppress("DEPRECATION")
                 val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE) ?: return
-                if (device.deviceId == usb?.deviceId || device.deviceId == usbPending || device.deviceId == installerDevice) {
+                if (device.deviceId == usbPending && usbRequest != null && device.deviceId != usb?.deviceId) {
+                    cancelUsbRequest("USB 数据线已断开")
+                } else if (device.deviceId == usb?.deviceId || device.deviceId == usbPending || device.deviceId == installerDevice) {
                     disconnect()
                     log("USB 数据线已断开")
                 }
             } else if (intent.action == usbAction && usbPending != null &&
-                intent.getLongExtra("generation", -1L) == generation && usbRequest != null) {
-                usbRequest = null
-                // Read the grant and the descriptor back from UsbManager.
-                val device = usbManager?.deviceList?.values?.singleOrNull { it.deviceId == usbPending }
+                intent.getLongExtra("request", -1L) == permissionId && usbRequest != null) {
+                // Validate the original device again after the system permission dialog.
+                val device = usbManager?.deviceList?.values?.singleOrNull {
+                    it.deviceId == usbPending && StockCdcPort.matches(it)
+                }
                 when {
-                    device == null -> usbFailed("USB 数据线已断开")
-                    usbManager.hasPermission(device) -> openUsb(device)
-                    else -> usbFailed("未授权访问 USB 手台")
+                    device == null -> cancelUsbRequest("USB 数据线已断开")
+                    usbManager.hasPermission(device) -> openUsb(usbManager, device)
+                    else -> cancelUsbRequest("未授权访问 USB 手台")
                 }
             }
         }
@@ -269,45 +271,68 @@ class K10BleManager(private val context: Context) {
 
     fun connectUsb() {
         if (isUsb || installerPort != null || usbPending != null) return
+        requestUsb(null)
+    }
+
+    private fun cancelUsbRequest(reason: String) {
+        usbRequest?.cancel()
+        usbRequest = null
+        usbPending = null
+        val request = installerOpen
+        installerOpen = null
+        if (gatt == null && !isUsb) {
+            reconnectJob?.cancel()
+            stopScan()
+            _state.value = BleConnectionState.Error(reason)
+        }
+        log(reason)
+        request?.completeExceptionally(IOException(reason))
+    }
+
+    // Keep an existing session until we have a single device and an actual USB grant.
+    private fun requestUsb(request: CompletableDeferred<CdcPort>?) {
         val manager = usbManager
         val candidates = manager?.deviceList?.values?.filter(StockCdcPort::matches).orEmpty()
+        installerOpen = request
         if (manager == null || candidates.size != 1) {
-            val reason = if (candidates.size > 1) "请只连接一台 K10 Pro"
-                else "未找到 USB 手台，请正常开机并用 OTG 数据线连接"
-            if (gatt == null) {
-                reconnectJob?.cancel()
-                stopScan()
-                _state.value = BleConnectionState.Error(reason)
-            }
-            log(reason)
+            cancelUsbRequest(if (candidates.size > 1) "请只连接一台 K10 Pro"
+                else "未找到 USB 手台，请正常开机并用 OTG 数据线连接")
             return
         }
-        if (installerOpen == null && (gatt != null || _state.value.isConnected)) disconnect()
-        else if (installerOpen == null) {
+        val device = candidates.single()
+        usbPending = device.deviceId
+        if (gatt == null && !isUsb) {
+            stopScan()
+            _state.value = BleConnectionState.Connecting("USB · UV-K10 Pro", usb = true)
+        }
+        try {
+            if (manager.hasPermission(device)) openUsb(manager, device)
+            else {
+                val id = ++permissionId
+                val intent = Intent(usbAction).setPackage(context.packageName).putExtra("request", id)
+                val pending = PendingIntent.getBroadcast(context, id.toInt(), intent,
+                    PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
+                usbRequest = pending
+                manager.requestPermission(device, pending)
+            }
+        } catch (e: Exception) { cancelUsbRequest("USB 授权失败 · ${e.message}") }
+    }
+
+    private fun openUsb(manager: UsbManager, device: UsbDevice) {
+        val request = installerOpen
+        installerOpen = null
+        usbRequest = null
+        if (gatt != null || isUsb) disconnect()
+        else {
             userInitiatedDisconnect = true
             reconnectJob?.cancel()
             stopScan()
             cleanupConnection()
         }
-        val device = candidates.single()
+        installerOpen = request
         usbPending = device.deviceId
         _state.value = BleConnectionState.Connecting("USB · UV-K10 Pro", usb = true)
-        try {
-            if (manager.hasPermission(device)) openUsb(device)
-            else {
-                val intent = Intent(usbAction).setPackage(context.packageName).putExtra("generation", generation)
-                val pending = PendingIntent.getBroadcast(context, generation.toInt(), intent,
-                    PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
-                usbRequest = pending
-                manager.requestPermission(device, pending)
-            }
-        } catch (e: Exception) { usbFailed("USB 授权失败 · ${e.message}") }
-    }
-
-    private fun openUsb(device: UsbDevice) {
         val token = generation
-        val manager = usbManager ?: return
-        val request = installerOpen
         val remaining = usbRetryAfter - SystemClock.elapsedRealtime()
         scope.launch {
             if (remaining > 0) delay(remaining.coerceAtMost(800L))
@@ -728,7 +753,7 @@ class K10BleManager(private val context: Context) {
                 val enable = if (notification) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                     else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
                 val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeDescriptor(cccd, enable) == BluetoothGatt.GATT_SUCCESS
+                    g.writeDescriptor(cccd, enable) == BluetoothStatusCodes.SUCCESS
                 } else {
                     @Suppress("DEPRECATION")
                     cccd.value = enable
