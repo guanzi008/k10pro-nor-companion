@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -408,20 +409,22 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                         OutlinedButton(
                             onClick = { vm.syncTimeAndLocationToRadio() },
                             enabled = bleState.isConnected,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.radio_sync_time_gps), maxLines = 1)
+                            Text(stringResource(R.string.radio_sync_time_gps))
                         }
                         OutlinedButton(
                             onClick = { vm.restoreRadio() },
                             enabled = ready && !isBusy,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Filled.PowerSettingsNew, contentDescription = null, tint = K10Red, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.stock_restore_radio), maxLines = 1)
+                            Text(stringResource(R.string.stock_restore_radio))
                         }
                     }
                     OutlinedButton(
