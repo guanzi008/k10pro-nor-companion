@@ -77,6 +77,7 @@ export function bindSatellitePanel(el, showStatus, radioPanel) {
       if (pointing && Number.isFinite(d.azimuth)) {heading=d;renderAim();}
     });
     globalThis.addEventListener('k10-background',()=>{ if(pointing) switchAim(false); });
+    globalThis.addEventListener('k10-page',e=>{if(pointing && e.detail!=='satellite')switchAim(false)});
   }
 
   function changeInputs() {

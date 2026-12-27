@@ -40,6 +40,11 @@ try {
           }
           return;
         }
+        if (action==='map') {
+          assert.equal(message.stations.at(-1).lat,40);
+          assert.equal(message.stations.at(-1).lon,116);
+          return;
+        }
         if (action==='phone-fix' || action==='pointing') {
           const d=action==='phone-fix'?{lat:31.2,lon:121.5,accuracy:5,alt:20}:{azimuth:172,elevation:60,trueNorth:true};
           await page.evaluate(detail => dispatchEvent(new CustomEvent('k10-sensors',{detail})),d);
@@ -107,6 +112,7 @@ try {
         !document.querySelector('#audio-power').disabled);
       if (!serial) assert.ok(writes.some(b => b.readUInt16LE(4)===0x7e0 && b[8]===1 && b[9]===128));
       await board.send('audio');
+      await page.click('[data-page=media]');
       await page.waitForSelector('#recordings audio');
       await page.waitForFunction(() => document.querySelector('#recording-location').textContent.includes('已存入'));
       assert.equal(files[0].operation,'archive-wav');
@@ -116,25 +122,30 @@ try {
       assert.equal(wav.readUInt32LE(40),3*320*2);
       assert.ok(wav.subarray(44).some(byte=>byte));
       await page.click('#recordings button');
+      await page.click('[data-page=radio]');
       await page.click('#audio-power');
       await page.waitForFunction(() => !document.querySelector('#audio-power').disabled);
       assert.equal(files[1].operation,'save-media');
       assert.deepEqual(files[1].bytes,wav);
+      await page.click('[data-page=channels]');
       await page.fill('#count','1');
       await page.click('#read-channels');
       await page.waitForSelector('#channel-rows button');
       assert.match(await page.innerText('#channel-rows'),/本地中继/);
+      await page.click('[data-page=settings]');
       await page.click('#settings-read');
       await page.waitForFunction(()=>!document.getElementById('settings-fields').disabled);
       await page.fill('#setting-first','中文开机');
       await page.click('#settings-write');
       await page.waitForFunction(()=>document.getElementById('settings-note').textContent.includes('已写入'));
+      await page.click('[data-page=settings]');
       await page.click('#settings-read');
       await page.waitForFunction(()=>!document.getElementById('settings-fields').disabled);
       assert.equal(await page.inputValue('#setting-first'),'中文开机');
       await page.click('#calibration-backup');
       await page.waitForFunction(()=>document.getElementById('settings-note').textContent.includes('已打开分享'));
       assert.equal(files.at(-1).bytes.length,4096);
+      await page.click('[data-page=satellite]');
       await page.click('#sat-phone');
       await page.waitForFunction(()=>document.getElementById('sat-lat').valueAsNumber===31.2);
       await page.click('#sat-form [type=submit]');
@@ -144,6 +155,13 @@ try {
       assert.match(await page.innerText('#sat-guide'),/真北/);
       if (process.env.K10_SCREENSHOTS) await page.locator('#sat-results').screenshot({path:resolve(process.env.K10_SCREENSHOTS,'sat-'+variant+'.png')});
       await page.click('#sat-aim');
+      await page.click('[data-page=reports]');
+      await page.evaluate(()=>dispatchEvent(new CustomEvent('k10-aprs',{detail:{line:'N0CALL>APRS:!4000.00N/11600.00E>TEST/A=000800'}})));
+      await page.waitForSelector('#reports li a');
+      assert.match(await page.innerText('#reports'),/243.8 m/);
+      await page.click('#station-map');
+      if(process.env.K10_LAYOUT && !serial && variant==='main') await checkLayout(page);
+      await page.click('[data-page=radio]');
       await page.click('#disconnect');
       await page.waitForSelector('#ble');
       assert.deepEqual(errors,[]);
@@ -158,3 +176,48 @@ try {
     }
   }
 } finally { await browser.close(); }
+
+async function checkLayout(page) {
+  const dimensions = [[320,568],[375,667],[390,844],[430,932],[568,320],[844,390],[768,1024],[1024,768]];
+  const stats=[];
+  for(const [w,h] of dimensions){
+    await page.setViewportSize({width:w,height:h});
+    for(const name of ['radio','channels','edit','reports','settings','satellite','media']){
+      if(name==='edit') await page.click('#channel-rows button');
+      else await page.click('[data-page='+name+']');
+      if(name==='reports') await page.evaluate(()=>document.querySelector('#network-form').parentElement.open=true);
+      if(name==='satellite') await page.click('#sat-aim');
+      await page.evaluate(()=>scrollTo(0,0));
+      const defects=await page.evaluate(()=>{
+        const doc=document.documentElement, issues=[];
+        if(doc.scrollWidth>innerWidth+1) issues.push(['page width',doc.scrollWidth]);
+        const nav=document.querySelector('.radio-nav');
+        const items=[...nav.children].map(x=>x.getBoundingClientRect());
+        if(items.some(x=>x.y!==items[0].y)) issues.push('nav wrapping');
+        const controls=[...document.querySelectorAll('button,select,input,a,summary, .hint,.lcd-status, .vfo-line strong,td,th,h1,h2')].filter(x=>x.getClientRects().length);
+        for(const node of controls){
+          const box=node.getBoundingClientRect();
+          if(box.x<-1 || box.right>innerWidth+1 || node.clientWidth && node.scrollWidth>node.clientWidth+2 && !node.matches('input,select,summary')) issues.push([node.id||node.tagName,node.textContent.slice(0,22),box.x,box.right,node.scrollWidth,node.clientWidth]);
+        }
+        return issues;
+      });
+      if(defects.length)stats.push({name,w,h,defects});
+      if(process.env.K10_SCREENSHOTS && [320,390,844,768].includes(w)) await page.screenshot({path:resolve(process.env.K10_SCREENSHOTS,'layout-'+w+'-'+name+'.png')});
+      const scope=name==='edit'?'dialog[open]':'[data-view='+name+']';
+      const buttons=page.locator(scope+' button:visible,'+scope+' input:visible,'+scope+' select:visible');
+      for (let i=0;i<await buttons.count();i++){
+        const hit=await buttons.nth(i).evaluate(node=>{
+          node.scrollIntoView({block:'center'});
+          const b=node.getBoundingClientRect(), top=document.elementFromPoint(b.x+b.width/2,b.y+b.height/2);
+          return top && node.contains(top) ? null:[node.id||node.textContent,top?.id||top?.tagName];
+        });
+        if(hit)stats.push({name,w,h,hit});
+      }
+      if(name==='edit')await page.click('#edit-cancel');
+      if(name==='satellite')await page.click('#sat-aim');
+    }
+    console.log('layout',w,h,'checked');
+  }
+  if(stats.length)console.log(JSON.stringify(stats));
+  assert.equal(stats.length,0);
+}

@@ -20,7 +20,10 @@ export function channelCsv(rows) {
 
 export function bindChannels(el, showStatus, canSave = () => true) {
   const read = el('read-channels'), status = el('channel-status'), dialog = el('channel-editor');
-  const fields = new Map(editable.map(field => [field, el(`edit-${field}`)]));
+  const extra=el('edit-step') ? ['step','busyLock','reverse','rxTone','txTone'] : [];
+  if (extra.length) for (const [i,k] of [1,1.5,2,2.5,5,6.25,8.33,9,10,12.5,15,20,25].entries())
+    el('edit-step').add(new Option(String(k),String(i)));
+  const fields = new Map([...editable,...extra].map(field => [field, el(`edit-${field}`)]));
   let session, rows = [], editing, reading = false, saving = false;
 
   function render() {
@@ -64,6 +67,11 @@ export function bindChannels(el, showStatus, canSave = () => true) {
   function openEditor(row) {
     if (!session || !session.identity || session.locked || saving) return;
     const before = channelSettings(row.raw);
+    for(const [name,index] of [['rxTone',10],['txTone',11]]) {
+      const raw=new DataView(row.raw.buffer,row.raw.byteOffset);
+      before[name]=row.raw[index]===1 ? String(raw.getUint32(index*4,true)/10) : '';
+      if (extra.length) el('edit-'+name).placeholder= [2,3].includes(row.raw[index])?'保留 DCS':'关闭';
+    }
     editing = { row, before, session };
     el('edit-title').textContent = `编辑信道 ${row.number}`;
     for (const [name, input] of fields) {
@@ -85,6 +93,7 @@ export function bindChannels(el, showStatus, canSave = () => true) {
     event.preventDefault();
     const current = session;
     if (!current?.identity || current.locked || reading) return;
+    if (!canSave() || current.configBusy) {showStatus(status,'请先退出调频、收音或设置读写。',true);return;}
     reading = read.disabled = true;
     showStatus(status, '正在读取…');
     try {
@@ -133,6 +142,13 @@ export function bindChannels(el, showStatus, canSave = () => true) {
     try {
       const changes = {};
       for (const [name, input] of fields) {
+        if (name==='rxTone' || name==='txTone') {
+          const value=input.value.trim();
+          if (!value || value===target.before[name]) continue;
+          if (!/^\d{1,3}(?:\.\d)?$/.test(value)) throw Error('亚音最多保留一位小数');
+          changes[name]=Math.round(Number(value)*10);
+          continue;
+        }
         const value = name === 'name' ? input.value : (name === 'frequency' || name === 'offset') ?
           parseMHz(input.value) : input.type === 'number' ? input.valueAsNumber : Number(input.value);
         if (value !== target.before[name]) changes[name] = value;

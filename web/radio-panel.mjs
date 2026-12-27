@@ -46,8 +46,9 @@ export function bindLivePanel(el, showStatus) {
     audioPower.disabled = audioPending || !session?.live || needsStock || shortwave;
     audioRecord.disabled = audioPending || !audio.active;
     audioRecord.textContent = audio.manual ? '结束录音' : '手动录音';
+    const activeTransport=session?.transport.kind==='serial'?'USB':session?.longAudio?'蓝牙 241 B':'蓝牙 177 B';
     el('audio-counts').textContent = audio.active ?
-      `${audio.open ? '正在接收' : '等待静噪打开'} · ${audio.received} 帧 · 缺失 ${audio.lost} 帧 · 采样缺失 ${audio.missedMs} ms` : '';
+      `${audio.open ? '正在接收' : '等待静噪打开'} · ${activeTransport} · ${audio.received} 帧 · 缺失 ${audio.lost} 帧 · 采样缺失 ${audio.missedMs} ms` : '';
     el('audio-note').textContent = needsStock ? '请更新工作台固件，或选择原厂 APRS 上报模式。' :
       audio.active ? audio.autoRecord ? '收到来话时自动保存录音。' : '已开启接收音频。' :
       session?.canPauseReport && session.transport.kind === 'ble' ? '收音时暂停 KISS 或 GPS 上报，关闭后恢复。' : '';
@@ -136,7 +137,7 @@ export function bindLivePanel(el, showStatus) {
     URL.revokeObjectURL(item.url);
     item.row.remove();
     records.splice(records.indexOf(item), 1);
-    el('recordings-card').hidden = !records.length;
+    el('recordings-card').hidden = !iphone && !records.length;
   }
 
   async function saveMedia(blob, name) {
@@ -229,6 +230,10 @@ export function bindLivePanel(el, showStatus) {
     el('live-controls').hidden = false;
     el('refresh-live').hidden = false;
     if (!selected && !manualTune && !satTuning) el('tune-side').value = String(state.selected);
+    if (!manualTune && !satTuning && !el('tune-frequency').value && document.activeElement!==el('tune-frequency')) {
+      const current=state.sides[Number(el('tune-side').value)];
+      if(current?.rx) el('tune-frequency').value=formatMHz(current.rx);
+    }
     const sides = ['vfo-a', 'vfo-b'], names = ['FM', 'AM', 'SSB', 'CW'];
     for (const [i, side] of state.sides.entries()) {
       const row = el(sides[i]);
@@ -272,7 +277,13 @@ export function bindLivePanel(el, showStatus) {
     const target = session;
     if (!target || updating === target || shuttingDown || switching) return;
     if (!target.identity || target.locked || target.configBusy) return;
-    if (audioTransition || (!initial && audio.active && !manualTune && Date.now() - target.lastAudio < 2000)) return;
+    if (audioTransition) return;
+    if (!initial && audio.active && Date.now()-target.lastAudio<2000) {
+      if (manualTune && keep) {
+        try {await target.keepTuning()} catch(error) {if(session===target)showStatus(liveNote,error.message,true)}
+      }
+      return;
+    }
     if (audio.active && !initial && !manualTune && !pollAudio) return;
     updating = target;
     try {
@@ -301,12 +312,16 @@ export function bindLivePanel(el, showStatus) {
     }
   }
 
-  function startPolling() {
+  function startPolling(resumeAudio=false) {
     const target = session;
     let count = 0;
     const tick = async first => {
       if (!target || target !== session || target.closed) return;
       if (first || !document.hidden) await refresh(first, !first, ++count % 3 === 0);
+      if (target === session && resumeAudio && target.live && !audioPending && !audio.active) {
+        resumeAudio=false;
+        audioPower.click();
+      }
       if (target === session && !target.closed) polling = setTimeout(() => void tick(false), 1750);
     };
     clearTimeout(polling);
@@ -323,7 +338,8 @@ export function bindLivePanel(el, showStatus) {
   }
 
   async function tune(target, options, kind) {
-    if (!target?.live || target.closed) throw Error('请连接工作台固件的蓝牙');
+    if (!target?.live || target.closed) throw Error('请连接工作台固件');
+    if (target.configBusy) throw Error('请等待设置读写完成。');
     if (satTuning && kind !== 'satellite') throw Error('请先停止卫星跟踪');
     if (shortwave) throw Error('请先退出短波收听');
     await target.tune(options);
@@ -395,7 +411,7 @@ export function bindLivePanel(el, showStatus) {
   el('tune-form').addEventListener('submit', async event => {
     event.preventDefault();
     const target = session;
-    if (manualRequest) return;
+    if (manualRequest || switching || target?.configBusy) return;
     manualRequest = true;
     const submit = el('tune-form').querySelector('[type="submit"]');
     submit.disabled = true;
@@ -426,6 +442,7 @@ export function bindLivePanel(el, showStatus) {
   audioPower.addEventListener('click', async () => {
     const target = session;
     if (!target || audioPending) return;
+    if (target.configBusy) {showStatus(liveNote,'请等待设置读写完成。',true);return;}
     const on = !audio.active;
     audioPending = audioTransition = true;
     renderAudio();
@@ -433,7 +450,11 @@ export function bindLivePanel(el, showStatus) {
       if (on) {
         audio.play = nativeAudio || el('audio-play').checked;
         audio.autoRecord = el('audio-auto').checked;
-        if (!nativeAudio && audio.play) await browserSink.unlock();
+        if (!nativeAudio && audio.play) {
+          try { await browserSink.unlock(); }
+          catch { audio.play=false;el('audio-play').checked=false;showStatus(liveNote,'监听暂不可用，录音和解码可继续。',true); }
+        }
+        if(session!==target)return;
         audioLink = target.transport;
         audioLink.notify?.('audio-setup', { enabled: true, ...settings() });
         audio.start();
@@ -456,6 +477,7 @@ export function bindLivePanel(el, showStatus) {
       renderAudio();
     }
   });
+  globalThis.addEventListener('k10-background',()=>{audio.finishRecording()});
   el('audio-record').addEventListener('click', () => audio.setManual(!audio.manual));
   el('audio-play').addEventListener('change', async event => {
     audio.play = nativeAudio || event.target.checked;

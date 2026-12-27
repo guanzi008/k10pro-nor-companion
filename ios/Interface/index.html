@@ -17,15 +17,23 @@
     </div>
   </header>
   <main class="wrap">
+    <nav class="radio-nav" aria-label="对讲机功能">
+      <button data-page="radio" aria-pressed="true">电台</button>
+      <button data-page="media">录音</button>
+      <button data-page="channels">信道</button>
+      <button data-page="reports">报文</button>
+      <button data-page="satellite">卫星</button>
+      <button data-page="settings">设置</button>
+    </nav>
     <section id="radio">
-      <section class="card connection" aria-label="连接手台">
+      <section class="card connection" data-view="radio" aria-label="连接手台">
         <div class="section-head">
           <h1>手台连接</h1>
           <div class="connect-actions"><button id="ble" type="button">蓝牙</button><button id="usb" type="button" class="secondary">USB</button></div>
           <button id="disconnect" type="button" class="secondary" hidden>断开连接</button>
         </div>
         <p id="radio-status" class="status" role="status">开启蓝牙选择 UV-K10Pro，或用数据线直连手台。</p>
-        <details class="subpanel">
+        <details class="subpanel" id="ble-settings">
           <summary>蓝牙上报设置</summary>
           <label for="report-mode">与机身上报模式保持一致</label>
           <select id="report-mode">
@@ -33,14 +41,11 @@
             <option value="kiss">APRS / KISS</option>
             <option value="nmea">GPS / NMEA</option>
           </select>
+          <label class="passive"><input id="reconnect" type="checkbox" checked> 意外断开时重连上次手台</label>
           <label class="passive"><input id="passive" type="checkbox"> 仅接收上报，不控制手台</label>
         </details>
       </section>
-      <nav class="radio-nav" aria-label="对讲机功能">
-        <a href="#live-radio">电台</a><a href="#channels-title">信道</a>
-        <a href="#reports-title">报文</a><a href="#satellite-title">卫星</a><a href="#settings-title">设置</a>
-      </nav>
-      <section class="card" id="live-radio" aria-labelledby="live-title">
+      <section class="card" id="live-radio" data-view="radio" aria-labelledby="live-title">
         <div class="section-head"><h2 id="live-title">实时控制</h2>
           <button id="refresh-live" type="button" class="secondary" hidden>刷新状态</button>
         </div>
@@ -76,6 +81,7 @@
               <button id="audio-record" type="button" class="secondary" disabled>手动录音</button>
             </div>
             <p id="audio-counts" class="hint"></p>
+            <button type="button" class="text-link" id="show-media">查看录音与 SSTV 图像 ›</button>
             <div id="sstv-result" hidden>
               <p id="sstv-note" class="hint" role="status"></p>
               <canvas id="sstv-canvas" hidden></canvas>
@@ -99,19 +105,20 @@
           </details>
         </div>
       </section>
-      <section class="card" id="sstv-card" aria-labelledby="sstv-title" hidden>
+      <section class="card" id="sstv-card" data-view="media" aria-labelledby="sstv-title" hidden>
         <h2 id="sstv-title">SSTV 图像</h2>
+        <p class="hint">在电台页勾选「SSTV 接收」并开启收音，或选择已有录音。</p>
         <label>识别范围<select id="sstv-modes"><option value="all">全部 14 种模式</option><option value="sat">卫星 · Robot / PD</option></select></label>
         <label>导入 WAV 录音<input id="sstv-import" type="file" accept=".wav,audio/wav,audio/x-wav"></label>
         <p class="hint">支持 8–48 kHz 单声道 PCM 16 位。图片自动保存至「文件」里的工作台 SSTV 目录。</p>
         <button type="button" id="sstv-cancel" hidden>停止解码</button><div class="option-row" id="sstv-gallery"></div>
       </section>
-      <section class="card" id="recordings-card" aria-labelledby="recordings-title" hidden>
+      <section class="card" id="recordings-card" data-view="media" aria-labelledby="recordings-title">
         <h2 id="recordings-title">最近录音</h2>
         <p id="recording-location" class="hint">在「文件」中打开 K10 Pro 工作台 › 录音。</p>
         <ol id="recordings" class="reports"></ol>
       </section>
-      <section class="card" aria-labelledby="channels-title">
+      <section class="card" data-view="channels" aria-labelledby="channels-title">
         <div class="section-head">
           <h2 id="channels-title">信道</h2>
           <form id="channel-form" class="channel-form">
@@ -135,7 +142,7 @@
       <dialog id="channel-editor" aria-labelledby="edit-title">
         <form id="edit-channel-form" class="control-grid" novalidate>
           <h2 id="edit-title" class="span-all">编辑信道</h2>
-          <label class="span-all">名称 <input id="edit-name" maxlength="10"></label>
+          <div class="editor-body control-grid"><label class="span-all">名称 <input id="edit-name" maxlength="10"></label>
           <label>接收频率 MHz <input id="edit-frequency" inputmode="decimal" required></label>
           <label>频差 MHz <input id="edit-offset" inputmode="decimal" required></label>
           <label>频差方向<select id="edit-direction"><option value="0">单工</option><option value="1">正频差</option><option value="2">负频差</option></select></label>
@@ -143,19 +150,25 @@
           <label>带宽<select id="edit-bandwidth"><option value="0">宽</option><option value="1">窄</option></select></label>
           <label>功率<select id="edit-power"><option value="0">低</option><option value="1">高</option><option value="2">TURBO</option></select></label>
           <label>静噪<input id="edit-squelch" type="number" min="0" max="9"></label>
+          <label>步进 kHz<select id="edit-step"></select></label>
+          <label>繁忙锁定<select id="edit-busyLock"><option value="0">关闭</option><option value="1">开启</option></select></label>
+          <label>收发反转<select id="edit-reverse"><option value="0">关闭</option><option value="1">开启</option></select></label>
+          <label>接收亚音 Hz<input id="edit-rxTone" inputmode="decimal" placeholder="保留"></label>
+          <label>发射亚音 Hz<input id="edit-txTone" inputmode="decimal" placeholder="保留"></label>
+          <p class="hint span-all">模拟亚音 67.0–254.1 Hz。留空保留原设置，填 0 关闭。</p>
           <label>APRS 接收<select id="edit-aprs"><option value="0">关闭</option><option value="1">开启</option></select></label>
-          <div class="buttons span-all"><button id="edit-save" type="submit">写入并回读</button>
+          </div><div class="buttons span-all"><button id="edit-save" type="submit">写入并回读</button>
             <button id="edit-cancel" type="button" class="secondary">取消</button></div>
           <p id="edit-status" class="hint span-all" role="status"></p>
         </form>
       </dialog>
-      <section class="card" aria-labelledby="reports-title">
+      <section class="card" data-view="reports" aria-labelledby="reports-title">
         <div class="section-head"><h2 id="reports-title">APRS 与 GPS</h2>
           <div class="option-row"><select id="report-filter" aria-label="筛选上报">
             <option value="all">全部</option><option value="position">有位置</option><option value="message">消息</option>
           </select><button id="clear" class="secondary" type="button" disabled>清空记录</button></div>
         </div>
-        <p id="report-status" class="hint" role="status">蓝牙连接后接收手台上报。</p>
+        <p id="report-status" class="hint" role="status">连接后接收手台上报。</p>
         <div class="buttons"><button type="button" id="station-map" disabled>台站地图</button>
           <label>保留<select id="station-age"><option value="30">30 分钟</option><option selected value="120">2 小时</option><option value="1440">24 小时</option><option value="0">全部</option></select></label>
         </div>
@@ -172,7 +185,7 @@
         </details>
         <ol id="reports" class="reports"></ol>
       </section>
-      <section class="card" aria-labelledby="satellite-title"><h2 id="satellite-title">卫星过境</h2>
+      <section class="card" data-view="satellite" aria-labelledby="satellite-title"><h2 id="satellite-title">卫星过境</h2>
         <form id="sat-form" class="control-grid" novalidate>
           <label>卫星<select id="sat-select"></select></label>
           <label>下行 MHz <input id="sat-frequency" inputmode="decimal" required></label>
@@ -199,7 +212,7 @@
           <div class="table-scroll"><table><thead><tr><th>进入</th><th>最高仰角</th><th>离开</th></tr></thead><tbody id="sat-passes"></tbody></table></div>
         </div>
       </section>
-      <section class="card" id="settings-card">
+      <section class="card" id="settings-card" data-view="settings">
         <h2 id="settings-title">手台设置</h2>
         <div class="buttons">
           <button type="button" data-cps id="settings-read">读取设置</button>
@@ -225,7 +238,8 @@
           <button type="button" class="secondary" data-cps id="calibration-backup">备份校准数据</button>
         </div>
       </section>
-      <section class="card links">
+      <section class="card" data-view="settings"><div class="section-head"><h2>连接日志</h2><button class="secondary" id="log-clear">清空</button></div><pre id="diagnostics"></pre></section>
+      <section class="card links" data-view="settings">
         <a href="https://k10.mm.md/?edition=workbench&amp;v=audio41#firmware" target="_blank" rel="noopener">配套固件安装页 <span>↗</span></a>
         <a href="https://guanzi008.github.io/k10pro-cps-web/" target="_blank" rel="noopener">写频与设置 <span>↗</span></a>
       </section>
