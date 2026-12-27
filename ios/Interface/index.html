@@ -151,7 +151,7 @@
       <dialog id="channel-editor" aria-labelledby="edit-title">
         <form id="edit-channel-form" class="control-grid" novalidate>
           <h2 id="edit-title" class="span-all">编辑信道</h2>
-          <div class="editor-body control-grid"><label class="span-all">名称 <input id="edit-name" maxlength="10"></label>
+          <div class="editor-body control-grid"><label class="span-all">频道名称 · 最多 16 字节（8 个汉字）<input id="edit-name" maxlength="16"></label>
           <label>接收频率 MHz <input id="edit-frequency" inputmode="decimal" required></label>
           <label>频差 MHz <input id="edit-offset" inputmode="decimal" required></label>
           <label>频差方向<select id="edit-direction"><option value="0">单工</option><option value="1">正频差</option><option value="2">负频差</option></select></label>
@@ -196,6 +196,7 @@
       </section>
       <section class="card" data-view="satellite" aria-labelledby="satellite-title"><h2 id="satellite-title">卫星过境</h2>
         <form id="sat-form" class="control-grid" novalidate>
+          <label class="span-all">筛选<select id="sat-kind"><option value="all">全部卫星</option><option value="SSTV">SSTV</option><option value="APRS">APRS</option><option value="FM">FM</option></select></label>
           <label>卫星<select id="sat-select"></select></label>
           <label>下行 MHz <input id="sat-frequency" inputmode="decimal" required></label>
           <label>纬度 <input id="sat-lat" type="number" min="-90" max="90" step="any" required></label>
@@ -214,6 +215,7 @@
             target="_blank" rel="noopener noreferrer">下载所选卫星的轨道数据</a>
         </details>
         <div id="sat-results" hidden>
+          <label>指向方式 <select id="sat-mount"><option value="top">屏幕上沿</option><option value="rear">手机背面</option></select></label>
           <div class="section-head"><button type="button" id="sat-aim">手机指向</button><span id="sat-guide" class="hint"></span></div>
           <div id="sat-reticle" hidden><i id="sat-dot" hidden></i></div>
           <div class="sat-reading"><canvas id="sat-sky" width="228" height="228" role="img" aria-label="卫星过境方向图"></canvas>

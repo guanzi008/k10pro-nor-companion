@@ -87,12 +87,12 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
       assert.equal((await session.liveStatus()).sides[1].rx, status.sides[1].rx);
 
       const [row] = await session.channels(1, 1);
-      const saved = await session.saveChannel(row, { name: '中文实测', aprs: 1 });
+      const saved = await session.saveChannel(row, { name: 'A一二三四五六七B', aprs: 1 });
       assert.equal(saved.saved, true);
-      assert.deepEqual(saved.record.subarray(34, 61), row.raw.subarray(34, 61));
+      assert.deepEqual(saved.record.subarray(40, 61), row.raw.subarray(40, 61));
       await assert.rejects(session.saveChannel(row, { name: '过期基线' }), { code: 'STALE_CHANNEL' });
       await fixture.send('settle');
-      assert.equal((await session.channels(1, 1))[0].name, '中文实测');
+      assert.equal((await session.channels(1, 1))[0].name, 'A一二三四五六七B');
       assert.equal((await session.shortwave('query')).present, true);
       const sw = await session.shortwave('tune', { hz: 7100140, mode: 2, bfo: 40, volume: 25 });
       assert.equal(sw.hz, 7100140);

@@ -28,7 +28,7 @@ export function decodeChannel(record, number) {
 
 export function channelSettings(record) {
   const fields = view(record);
-  return { name: visibleText(record.subarray(24, 34)), frequency: fields.getUint32(0, true) * 10,
+  return { name: visibleText(record.subarray(24, 40)), frequency: fields.getUint32(0, true) * 10,
     offset: fields.getUint32(4, true) * 10,
     ...Object.fromEntries(Object.entries(CHANNEL_FIELDS).map(([key, [at]]) => [key, record[at]])),
   };
@@ -45,8 +45,8 @@ export function editChannel(original, changes) {
       fields.setUint32(at*4,value,true);
     } else if (key === 'name') {
       if (/[\u0000-\u001f\u007f]/u.test(value)) throw Error('信道名含有控制字符');
-      try { next.set(encodeText(value, 10), 24); }
-      catch { throw Error('信道名最多 10 字节，可用 GB2312 中文、英文和数字'); }
+      try { next.set(encodeText(value, 16), 24); }
+      catch { throw Error('信道名最多 16 字节，可用 GB2312 中文、英文和数字'); }
     } else if (key === 'frequency' || key === 'offset') {
       if (!Number.isSafeInteger(value) || value % 10 !== 0)
         throw Error('信道频率和偏移须为 10 Hz 的整数倍');
@@ -74,6 +74,7 @@ export class RadioSession {
     this.parser = new FrameStreamParser({ ...this.profile, direction: 'response',
       onError: error => { this.lastFrameError = error; } });
     this.stream = new ReportStream(mode, onReport);
+    this.channelNames=new Map();
     this.sessionId = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
     this.pending = null;
     this.tail = Promise.resolve();
@@ -261,7 +262,35 @@ export class RadioSession {
         }).finally(() => { this.renewing = false; });
       }, 1500);
     }
-    return status;
+    return this.completeNames(status,reply.payload);
+  }
+
+  async completeNames(state,body) {
+    // Status reserves the last six bytes of each side for live telemetry.
+    // A CPS read is needed only when its 10-byte prefix is unterminated.
+    for (const [side,item] of state.sides.entries()) {
+      if (!item.channel || item.channel>CHANNEL_COUNT) continue;
+      const pos=48+32*side;
+      const prefix=body.slice(pos,pos+10);
+      if (prefix.includes(0) || prefix.includes(255)) continue;
+      const address=(item.channel-1)*CHANNEL_BYTES+24;
+      let name=this.channelNames.get(item.channel);
+      if (name && !same(prefix,name.subarray(0,10))) name=null;
+      if (!name && !this.audioActive && !state.audio && !state.control && !this.panelActive && !this.configBusy) {
+        const reply=await this.request(buildRead(address,16,this.sessionId),COMMAND.READ_REPLY,
+          bytes=>bytes.length===24 && view(bytes).getUint32(0,true)===address &&
+            view(bytes).getUint16(4,true)===16 && view(bytes).getUint16(6,true)===0,
+          {optional:true,replyMs:1250});
+        if (reply) {
+          const raw=parseReadReply(reply,address,16);
+          if (same(prefix,raw.subarray(0,10))) {
+            name=raw;this.channelNames.set(item.channel,raw);
+          }
+        }
+      }
+      if (name) item.name=visibleText(name);
+    }
+    return state;
   }
 
   async liveStatus() {
@@ -281,7 +310,7 @@ export class RadioSession {
         if(!this.stoppingAudio) await this.receiveAudio(true);
       }
     }
-    return state;
+    return this.completeNames(state,reply.payload);
   }
 
   async tune(options) {
@@ -390,6 +419,7 @@ export class RadioSession {
         const records = await this.readRecord((index + from) * CHANNEL_BYTES, even && odd ? 128 : CHANNEL_BYTES);
         for (let offset = 0; offset < records.length; offset += CHANNEL_BYTES) {
           const channel = decodeChannel(records.subarray(offset, offset + CHANNEL_BYTES), first + from + offset / CHANNEL_BYTES);
+          if (channel) this.channelNames.set(channel.number,records.slice(offset+24,offset+40));
           if (channel) result.push({ ...channel, attribute: attributes[from + offset / CHANNEL_BYTES],
             raw: records.slice(offset, offset + CHANNEL_BYTES) });
         }
@@ -459,6 +489,7 @@ export class RadioSession {
         if (proposed.direction > 2 || !BANDS.some(([lo,hi])=>tx>=lo && tx<=hi))
           throw Error('频差计算后的发射频率超出原厂范围');
       }
+      this.channelNames.delete(channel.number);
       const ack = await this.exchange(buildWrite(address, next, this.sessionId, this.profile),
         COMMAND.WRITE_REPLY, payload => payload.length === 4 && view(payload).getUint32(0, true) === address);
       parseWriteReply(ack, address);
@@ -473,6 +504,7 @@ export class RadioSession {
         parseWriteReply(attrAck,slot);
         if((await this.readRecord(slot,1))[0]!==nextAttribute)throw Error('信道属性回读不符，请重新读取');
       }
+      this.channelNames.set(channel.number,record.slice(24,40));
       let reloaded = false, reloadError = null;
       if (this.live) {
         try {

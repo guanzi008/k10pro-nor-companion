@@ -27,13 +27,25 @@ export function parseLiveStatus(data) {
   if (gps.enabled && gps.heard && dimension >= 2 && latitude !== null && longitude !== null) {
     gps.position = { latitude, longitude, altitude: dimension === 3 ? fields.getInt32(28, true) : null };
   }
+  const preview = offset => {
+    const field=data.subarray(offset,offset+10);
+    let i=0;
+    while(i<field.length && field[i] && field[i]!==255) {
+      if(field[i]>=0xa1 && field[i]<=0xf7) {
+        if(i+1===field.length) break;
+        if(field[i+1]>=0xa1 && field[i+1]<=0xfe)i++;
+      }
+      i++;
+    }
+    return visibleText(field.subarray(0,i));
+  };
   const sides = [32, 64].map(offset => {
     const flags = data[offset + 15], reverse = Boolean(flags & 2), vfo = Boolean(flags & 1);
     const toHz = pos => fields.getUint32(pos, true) * 10;
     return {
       rx: toHz(offset + (reverse ? 4 : 0)), tx: toHz(offset + (reverse ? 0 : 4)),
       channel: vfo ? null : fields.getUint16(offset + 8, true) + 1,
-      name: visibleText(data.subarray(offset + 16, offset + 26)),
+      name: preview(offset+16),
       modulation: data[offset + 10], bandwidth: data[offset + 11], power: data[offset + 12],
       squelch: data[offset + 13], aprs: data[offset + 14] === 1, reverse,
     };

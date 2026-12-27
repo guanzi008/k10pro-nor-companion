@@ -194,6 +194,10 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         if saved_only or compact_only:
             return
         android.find("7.60 V")
+        if options.long_name:
+            android.find("八字中文频道测试",contains=True)
+            android.find("A一二三四五六七B",contains=True)
+            print("Live A/B 16-byte GB2312 names OK",flush=True)
         print("Battery 7.60 V", flush=True)
         check_side(android,"B","145.37500")
         check_side(android,"A","435.00000")
@@ -204,10 +208,11 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.tap("64")
         android.tap("Read Radio")
         android.find("已读到 ", prefix=True)
-        android.tap("本地中继")
-        android.tap("本地中继")
-        android.run("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 4)
-        name = "GATT53" if variant == "main" else "DIRECT53"
+        original = "八字中文频道测试" if options.long_name else "本地中继"
+        android.tap(original)
+        android.tap(original)
+        android.run("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * len(original))
+        name = "K10-ABCDEFGHIJKLMNOP"[:16] if options.long_name else ("GATT53" if variant == "main" else "DIRECT53")
         android.run("shell", "input", "text", name)
         android.run("shell", "input", "keyevent", "KEYCODE_BACK")
         android.tap("Save")
@@ -349,7 +354,7 @@ async def run(args):
     payload = args.mtu - 3
     fixture = Path(__file__).with_name("arm-ble.py")
     board = await asyncio.create_subprocess_exec(
-        sys.executable, fixture, args.archive.resolve(), args.variant, "--turnaround", *([] if args.preinstalled else ["--install"]),
+        sys.executable, fixture, args.archive.resolve(), args.variant, "--turnaround", *(["--long-name"] if args.long_name else []), *([] if args.preinstalled else ["--install"]),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     try:
         async with await open_transport(f"tcp-client:127.0.0.1:{args.hci_port}") as hci:
@@ -457,6 +462,7 @@ if __name__ == "__main__":
     mode.add_argument("--saved-only", action="store_true")
     mode.add_argument("--compact-only", action="store_true")
     mode.add_argument("--audio", action="store_true")
+    parser.add_argument("--long-name",action="store_true",help="exercise 16-byte GB2312 names on both live sides")
     parser.add_argument("--robot36",type=Path,help="ARM Robot 36 wire capture, 177 B for --drop-long, otherwise 241 B")
     options = parser.parse_args()
     if options.drop_long and (not options.audio or options.mtu != 247 or options.retune):

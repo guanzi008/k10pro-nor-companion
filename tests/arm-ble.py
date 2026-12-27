@@ -53,7 +53,10 @@ board.run(0x0800eee0, max_instructions=300000)
 board.uc.mem_write(0x200001c2, struct.pack("<4H", *([2100]*4)))
 board.put_u32(0x40012450, 2100)
 board.run(0x080056b0, registers=((UC_ARM_REG_R0,0),(UC_ARM_REG_R1,0)), max_instructions=300000)
-board.nor[24:40] = "本地中继".encode("gb2312").ljust(16, b"\0")
+name = "八字中文频道测试" if "--long-name" in sys.argv else "本地中继"
+board.nor[24:40] = name.encode("gb2312").ljust(16, b"\0")
+if "--long-name" in sys.argv:
+    board.nor[15*64+24:15*64+40] = "A一二三四五六七B".encode("gb2312")
 board.put(0x2000241f, 1)
 board.put(0x2000017c, 1)
 board.uc.mem_write(0x200022f8, struct.pack("<IbbBBIIi", 125933, ord("N"), ord("E"), 3, 0,

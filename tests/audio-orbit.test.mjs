@@ -5,7 +5,7 @@ import { decodeAudio, RadioAudio } from '../web/core/audio.mjs';
 import { canTrackEpoch, lookAngle, parseOrbit, predictPasses } from '../web/core/orbit.mjs';
 import { buildTune, parseLiveStatus } from '../web/protocol/live.mjs';
 import { channelCsv } from '../web/channels-panel.mjs';
-import { editChannel } from '../web/protocol/radio.mjs';
+import { editChannel,channelSettings } from '../web/protocol/radio.mjs';
 
 test('ADPCM uses low nibble first and keeps frames independent', () => {
   const payload = new Uint8Array(165);
@@ -47,7 +47,7 @@ test('channel edits preserve bytes outside user fields', () => {
   const raw = Uint8Array.from({ length:64 }, (_, i) => i);
   const next = editChannel(raw, { name: '中文信道', aprs: 1 });
   assert.deepEqual(next.slice(0, 24), raw.slice(0, 24));
-  assert.deepEqual(next.slice(34, 61), raw.slice(34, 61));
+  assert.deepEqual(next.slice(40, 61), raw.slice(40, 61));
   assert.deepEqual(next.slice(62), raw.slice(62));
   assert.throws(() => editChannel(raw, { name: '无法编码🙂' }), /GB2312/);
   assert.throws(() => editChannel(raw, { frequency:145500003 }), /10 Hz/);
@@ -103,4 +103,20 @@ test('SGP4 uses UTC epoch, detects horizons and yields 10 Hz Doppler', () => {
   }
   assert.throws(() => parseOrbit(JSON.stringify(elements), 26000), /轨道/);
   assert.throws(() => parseOrbit('1 25544U 98067A\n2 25544', 25544), /校验/);
+});
+
+test('GB2312 channel field is exactly 16 bytes with no bleed into tone data',()=>{
+  const base=new Uint8Array(64).fill(85);
+  for(const name of ['八字中文频道测试','A一二三四五六七B','ABCDEFGHIJKLMNOP']) {
+    const full=editChannel(base,{name});
+    assert.equal(channelSettings(full).name,name);
+    assert.deepEqual(full.slice(40),base.slice(40));
+    assert.ok(editChannel(full,{name:'短'}).slice(26,40).every(x=>x===0));
+    assert.throws(()=>editChannel(full,{name:name+'1'}),/16 字节/);
+    const status=new Uint8Array(96).fill(65);
+    status[0]=1;status[1]=0;status[10]=0;
+    status.set(full.slice(24,34),48);
+    status.set(full.slice(24,34),80);
+    for(const side of parseLiveStatus(status).sides) assert.ok(name.startsWith(side.name));
+  }
 });
