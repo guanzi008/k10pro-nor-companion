@@ -17,6 +17,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import io.github.f0c.k10bleplus.sat.SatellitePass
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -28,6 +32,9 @@ import io.github.f0c.k10bleplus.store.RadioViewModel
 fun MainScreen(vm: RadioViewModel) {
     // 5 bottom tabs matching K10 BLE Plus: Map, Satellites, Radio (default), Channels, Settings
     var selectedTab by rememberSaveable { mutableIntStateOf(2) }
+    var selectedPass by remember(selectedTab) { mutableStateOf<SatellitePass?>(null) }
+    val config = LocalConfiguration.current
+    val landscapeRadar = selectedTab == 1 && selectedPass != null && config.screenWidthDp > config.screenHeightDp
     val showBleSheet by vm.showBleSheet.collectAsState()
 
     val tabs = listOf(
@@ -40,7 +47,7 @@ fun MainScreen(vm: RadioViewModel) {
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
+            if (!landscapeRadar) NavigationBar {
                 tabs.forEach { (idx, label, icon) ->
                     NavigationBarItem(
                         selected = selectedTab == idx,
@@ -55,7 +62,7 @@ fun MainScreen(vm: RadioViewModel) {
         Box(modifier = Modifier.padding(innerPadding)) {
             when (selectedTab) {
                 0 -> MapAprsScreen(vm = vm)
-                1 -> SatelliteScreen(vm = vm)
+                1 -> SatelliteScreen(vm,selectedPass) { selectedPass = it }
                 2 -> RadioHomeScreen(vm = vm)
                 3 -> ChannelsScreen(vm = vm)
                 4 -> SettingsScreen(vm = vm)
