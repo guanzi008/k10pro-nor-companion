@@ -9,7 +9,6 @@ export function bindLivePanel(el, showStatus) {
   let manualRequest = false;
   let manualTune = false, satTuning = false, shortwave = false, shuttingDown = false;
   let audioLink, audioPending = false, audioTransition = false;
-  let liveUnavailable = false;
   const shortwavePane = el('shortwave-panel');
   const audioPower = el('audio-power'), audioRecord = el('audio-record');
   const liveNote = el('live-note'), swNote = el('sw-note');
@@ -19,6 +18,8 @@ export function bindLivePanel(el, showStatus) {
   const recordingWrites = new Map();
   const browserSink = new BrowserAudioSink();
   const nativeAudio = MobileBluetooth.platform === 'android';
+  const iphone = MobileBluetooth.platform === 'ios';
+  let archiveTail = Promise.resolve();
   const nativeSink = {
     push(samples, gap) {
       if (el('audio-play').checked || el('audio-sstv').checked)
@@ -37,14 +38,15 @@ export function bindLivePanel(el, showStatus) {
 
   function renderAudio() {
     audioPower.textContent = audio.active ? '关闭接收音频' : '开启接收音频';
-    audioPower.disabled = audioPending || !session?.live || session.mode !== 'stock' || shortwave;
+    const needsStock = session && !session.canPauseReport && session.mode !== 'stock';
+    audioPower.disabled = audioPending || !session?.live || needsStock || shortwave;
     audioRecord.disabled = audioPending || !audio.active;
     audioRecord.textContent = audio.manual ? '结束录音' : '手动录音';
     el('audio-counts').textContent = audio.active ?
       `${audio.open ? '正在接收' : '等待静噪打开'} · ${audio.received} 帧 · 缺失 ${audio.lost} 帧` : '';
-    el('audio-note').textContent = session?.mode !== 'stock' ?
-      '接收音频需要原厂 APRS 上报模式。' : audio.active ?
-        audio.autoRecord ? '收到来话时自动保存录音。' : '已开启接收音频。' : '';
+    el('audio-note').textContent = needsStock ? '请更新工作台固件，或选择原厂 APRS 上报模式。' :
+      audio.active ? audio.autoRecord ? '收到来话时自动保存录音。' : '已开启接收音频。' :
+      session?.canPauseReport ? '收音时暂停 KISS 或 GPS 上报，关闭后恢复。' : '';
     el('sw-form').querySelector('[type="submit"]').disabled = audio.active || audioPending || !session?.live;
   }
 
@@ -85,7 +87,7 @@ export function bindLivePanel(el, showStatus) {
     const remove = document.createElement('button');
     remove.className = 'secondary';
     remove.type = 'button';
-    remove.textContent = '移除';
+    remove.textContent = iphone ? '从列表移除' : '移除';
     const item = { id: record.id, row, player, url, time: record.time };
     remove.addEventListener('click', async () => {
       try {
@@ -111,8 +113,13 @@ export function bindLivePanel(el, showStatus) {
   function addRecording(record) {
     const saved = { ...record, id: `${record.time}-${crypto.getRandomValues(new Uint32Array(1))[0]}` };
     displayRecording(saved);
+    if (iphone) {
+      archiveTail = archiveTail.then(() => MobileBluetooth.withFile('archive-wav', record.blob, record.name))
+        .then(() => showStatus(el('recording-location'), '已存入「文件」中的 K10 Pro 工作台 › 录音。'))
+        .catch(() => showStatus(el('recording-location'), '自动保存失败，请点「保存 WAV」导出。', true));
+    }
     const write = archive.then(db => storeRecording(db, saved))
-      .catch(error => showStatus(liveNote, error.message, true))
+      .catch(error => { if (!iphone) showStatus(liveNote, error.message, true); })
       .finally(() => recordingWrites.delete(saved.id));
     recordingWrites.set(saved.id, write);
   }
@@ -198,7 +205,7 @@ export function bindLivePanel(el, showStatus) {
     audioLink = null;
     session = next;
     snapshot = null;
-    manualTune = satTuning = shortwave = shuttingDown = audioPending = audioTransition = liveUnavailable = selected = false;
+    manualTune = satTuning = shortwave = shuttingDown = audioPending = audioTransition = selected = false;
     manualRequest = false;
     el('live-controls').hidden = true;
     el('vfo-display').hidden = el('tune-form').hidden = el('shortwave-panel').hidden = false;
@@ -231,7 +238,8 @@ export function bindLivePanel(el, showStatus) {
       row.dataset.selected = String(i === state.selected);
       row.replaceChildren(badge, frequency, status, label);
     }
-    el('live-meter').textContent = `RSSI ${state.rssi} · 电量 ADC ${state.battery}`;
+    const battery = state.centivolts ? `${(state.centivolts / 100).toFixed(2)} V` : `ADC ${state.battery}`;
+    el('live-meter').textContent = `RSSI ${state.rssi} · 电池 ${battery}`;
     const gps = state.gps;
     el('live-gps').textContent = gps.position ?
       `${gps.position.latitude.toFixed(4)}, ${gps.position.longitude.toFixed(4)}${gps.position.altitude === null ? '' : ` · ${gps.position.altitude} m`}` :
@@ -256,7 +264,7 @@ export function bindLivePanel(el, showStatus) {
     const target = session;
     if (!target || updating === target || shuttingDown) return;
     if (target.transport.kind !== 'ble' || !target.identity || target.locked) return;
-    if (liveUnavailable && !initial) return;
+    if (audioTransition || (audio.active && !manualTune && Date.now() - target.lastAudio < 2000)) return;
     if (audio.active && !initial && !manualTune && !pollAudio) return;
     updating = target;
     try {
@@ -272,12 +280,10 @@ export function bindLivePanel(el, showStatus) {
       const state = target.live ? await target.liveStatus() : await target.detectLive();
       if (session !== target) return;
       if (!state) {
-        liveUnavailable = true;
         showStatus(liveNote, idlePrompt());
         el('refresh-live').hidden = false;
         return;
       }
-      liveUnavailable = false;
       showSnapshot(state);
       if (initial) showStatus(liveNote, '工作台固件已连接。');
     } catch (error) {
@@ -405,6 +411,7 @@ export function bindLivePanel(el, showStatus) {
         audioLink?.notify?.('audio-setup', { enabled: false });
       }
       showStatus(el('audio-note'), error.message, true);
+      showStatus(liveNote, error.message, true);
     } finally {
       audioPending = audioTransition = false;
       renderAudio();

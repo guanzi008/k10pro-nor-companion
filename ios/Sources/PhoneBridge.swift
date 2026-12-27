@@ -12,6 +12,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     private var session: String?
     private var connectId: Int?
     private var pendingWrite: Int?
+    private var unsent = Data()
     private var radio: CBPeripheral?
     private var tx: CBCharacteristic?
     private var rx: CBCharacteristic?
@@ -27,6 +28,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         let id: Int
         let url: URL
         let length: Int
+        let archive: Bool
         var data = Data()
     }
 
@@ -47,15 +49,38 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
             else if central.state != .unknown && central.state != .resetting { fail("请开启蓝牙并允许工作台访问") }
         case "write" where session == token && connectId == nil:
             guard let value = request["data"] as? String, let data = Data(base64Encoded: value),
-                  let radio, let tx, pendingWrite == nil,
-                  data.count >= 12, data.count <= min(199, radio.maximumWriteValueLength(for: .withResponse)) else {
+                  radio != nil, tx != nil, pendingWrite == nil, (12...199).contains(data.count) else {
                 emit(["id": id, "error": "蓝牙未连接或写入长度不符"])
                 return
             }
             pendingWrite = id
-            radio.writeValue(data, for: tx, type: .withResponse)
+            unsent = data
+            writeNext()
         default: break
         }
+    }
+
+    // A long ATT write can require a prepare/execute operation the UART
+    // bridge doesn't support. Bound each part by the single-write capacity.
+    private func writeNext() {
+        guard let radio, let tx, pendingWrite != nil else { return }
+        let response = tx.properties.contains(.write)
+        let capacity = min(radio.maximumWriteValueLength(for: .withoutResponse),
+                           radio.maximumWriteValueLength(for: .withResponse))
+        guard capacity > 0 else { fail("蓝牙写入长度无效"); return }
+        while !unsent.isEmpty {
+            if !response && !radio.canSendWriteWithoutResponse { return }
+            let part = Data(unsent.prefix(capacity))
+            unsent.removeFirst(part.count)
+            radio.writeValue(part, for: tx, type: response ? .withResponse : .withoutResponse)
+            if response { return }
+        }
+        finishWrite()
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard peripheral === radio, tx?.properties.contains(.write) == false, !unsent.isEmpty else { return }
+        writeNext()
     }
 
     private func requestOrbit(_ request: [String: Any]) {
@@ -90,7 +115,8 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         }
         switch action {
         case "file-begin":
-            guard request["operation"] as? String == "save-media",
+            guard let operation = request["operation"] as? String,
+                  operation == "save-media" || operation == "archive-wav",
                   let name = request["name"] as? String,
                   name.range(of: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$", options: .regularExpression) != nil,
                   ["wav", "png", "csv"].contains((name as NSString).pathExtension),
@@ -98,8 +124,18 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
                 failed("文件名称、类型或长度不符")
                 return
             }
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            mediaFile = PendingMedia(id: id, url: folder.appendingPathComponent(name), length: length)
+            let archive = operation == "archive-wav"
+            let folder: URL
+            if archive {
+                guard name.hasPrefix("K10-"), name.hasSuffix(".wav"),
+                      let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+                    failed("录音文件名无效"); return
+                }
+                folder = docs.appendingPathComponent("录音", isDirectory: true)
+            } else {
+                folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            }
+            mediaFile = PendingMedia(id: id, url: folder.appendingPathComponent(name), length: length, archive: archive)
         case "file-chunk":
             guard mediaFile?.id == id, let value = request["data"] as? String,
                   value.utf8.count <= 65536, let bytes = Data(base64Encoded: value),
@@ -115,6 +151,14 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
             let folder = file.url.deletingLastPathComponent()
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                if file.archive {
+                    guard file.data.starts(with: "RIFF".utf8), file.data.dropFirst(8).starts(with: "WAVE".utf8) else {
+                        failed("录音格式无效"); return
+                    }
+                    try file.data.write(to: file.url, options: .withoutOverwriting)
+                    emitMedia(["fileId": id])
+                    return
+                }
                 try file.data.write(to: file.url, options: .atomic)
                 while let visible = presenter.presentedViewController { presenter = visible }
                 let share = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
@@ -222,7 +266,9 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard peripheral === radio else { return }
-        tx = service.characteristics?.first { $0.uuid == writeUUID && $0.properties.contains(.write) }
+        tx = service.characteristics?.first {
+            $0.uuid == writeUUID && ($0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse))
+        }
         rx = service.characteristics?.first { $0.uuid == notifyUUID && $0.properties.contains(.notify) }
         guard error == nil, tx != nil, let rx else { fail("找不到 FFF2 写入或 FFF3 通知"); return }
         peripheral.setNotifyValue(true, for: rx)
@@ -242,13 +288,18 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral === radio, characteristic === tx, let id = pendingWrite else { return }
+        guard peripheral === radio, characteristic === tx, pendingWrite != nil else { return }
+        if error != nil { fail("写入 FFF2 失败"); return }
+        writeNext()
+    }
+
+    private func finishWrite() {
+        guard let id = pendingWrite else { return }
         let token = session
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self, self.session == token, self.pendingWrite == id else { return }
             self.pendingWrite = nil
-            if error == nil { self.emit(["id": id]) }
-            else { self.emit(["id": id, "error": "写入 FFF2 失败"]) }
+            self.emit(["id": id])
         }
     }
 
@@ -272,6 +323,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         session = nil
         connectId = nil
         pendingWrite = nil
+        unsent.removeAll()
         startedScan = false
         central.stopScan()
         if let radio { central.cancelPeripheralConnection(radio) }

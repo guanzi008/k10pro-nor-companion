@@ -83,12 +83,14 @@ export class RadioSession {
         const bytes = await this.transport.read();
         if (this.closed) return;
         if (!bytes) throw new Error('手台已断开');
-        if (this.mode !== 'stock') this.stream.push(bytes);
+        if (this.mode !== 'stock' && !this.audioActive) this.stream.push(bytes);
         for (const frame of this.parser.push(bytes)) {
           if (frame.command === STOCK_APRS && this.mode === 'stock') {
             const report = stockReport(frame.payload);
             if (report) this.onReport(report);
           } else if (this.live && (frame.command === LIVE.AUDIO_FRAME || frame.command === LIVE.AUDIO_STATUS)) {
+            if (frame.command === LIVE.AUDIO_FRAME && frame.payload.length === 165 && frame.payload[4] <= 88)
+              this.lastAudio = Date.now();
             this.onAudio(frame.command, frame.payload);
           } else if (this.pending?.command === frame.command && this.pending.match(frame.payload)) {
             this.pending.resolve(frame);
@@ -242,13 +244,19 @@ export class RadioSession {
     const reply = await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS + 1, undefined, { optional: true });
     if (!reply) return null;
     const status = parseLiveStatus(reply.payload);
+    this.canPauseReport = status.canPauseReport;
     this.live = true;
     return status;
   }
 
   async liveStatus() {
     this.requireLive();
-    return parseLiveStatus((await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS + 1)).payload);
+    const reply = await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS + 1, undefined,
+      {optional: this.audioActive, replyMs: 1800});
+    if (!reply) throw new ProtocolError('未收到实时状态，继续收音', 'TIMEOUT');
+    const state = parseLiveStatus(reply.payload);
+    if (!state.audio) this.audioActive = false;
+    return state;
   }
 
   async tune(options) {
@@ -276,10 +284,33 @@ export class RadioSession {
 
   async receiveAudio(on) {
     this.requireLive();
-    if (on && this.mode !== 'stock') throw new Error('接收音频需要选择原厂 APRS 上报模式');
-    const result = parseAudioControl(await this.request(encodeMessage(LIVE.AUDIO, Uint8Array.of(on ? 1 : 0)), LIVE.AUDIO + 1));
-    await this.transport.audioPriority?.(result.enabled);
-    return result;
+    if (on && this.mode !== 'stock' && !this.canPauseReport) throw new Error('接收音频需要选择原厂 APRS 上报模式');
+    // Request 8 kHz / 177 B. A new radio can temporarily pause KISS or NMEA.
+    const command = op => this.request(encodeMessage(LIVE.AUDIO,
+      Uint8Array.of(op, op === 1 && this.canPauseReport ? 0x80 : 0)), LIVE.AUDIO + 1,
+      undefined, { optional: true, replyMs: 1800 });
+    const earlier = this.audioActive;
+    if (on) {
+      this.audioActive = true;
+      this.lastAudio = 0;
+    }
+    try {
+      let reply = await command(on ? 1 : 0);
+      for (let n = 0; on && reply?.payload[0] === 2 && reply.payload[4] === 1 && n < 4; n++) {
+        await new Promise(resolve => setTimeout(resolve, 220));
+        reply = await command(1);
+      }
+      if (!reply && !(on && this.lastAudio)) reply = await command(2);
+      if (!reply && !(on && this.lastAudio)) throw new ProtocolError('无法确认收音状态，请重试', 'TIMEOUT');
+      const result = reply ? parseAudioControl(reply) : { enabled: true, open: true };
+      if (result.enabled !== on) throw new ProtocolError('手台收音状态未改变', 'RADIO_BUSY');
+      this.audioActive = on;
+      await this.transport.audioPriority?.(on);
+      return result;
+    } catch (error) {
+      this.audioActive = earlier;
+      throw error;
+    }
   }
 
   async channels(first, count, onProgress = () => {}) {
