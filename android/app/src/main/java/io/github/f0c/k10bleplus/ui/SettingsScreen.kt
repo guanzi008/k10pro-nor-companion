@@ -185,6 +185,7 @@ fun SettingsScreen(vm: RadioViewModel) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { vm.readRadioSettings() },
+                            contentPadding=androidx.compose.foundation.layout.PaddingValues(horizontal=4.dp),
                             enabled = bleState.isConnected && !isBusy,
                             modifier = Modifier.weight(1f)
                         ) {
@@ -194,6 +195,7 @@ fun SettingsScreen(vm: RadioViewModel) {
                         }
                         Button(
                             onClick = { vm.writeRadioSettings() },
+                            contentPadding=androidx.compose.foundation.layout.PaddingValues(horizontal=4.dp),
                             enabled = bleState.isConnected && !isBusy && settingsSource != SettingsSource.DEFAULTS,
                             modifier = Modifier.weight(1f)
                         ) {

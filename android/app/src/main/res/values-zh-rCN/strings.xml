@@ -8,7 +8,7 @@
     <string name="tab_map">地图</string>
     <string name="tab_satellites">卫星</string>
     <string name="tab_radio">电台</string>
-    <string name="tab_channels">频道</string>
+    <string name="tab_channels">信道</string>
     <string name="tab_settings">设置</string>
 
     <string name="close">关闭</string>
@@ -98,7 +98,7 @@
     <string name="sat_tune_now">立即调谐 VFO</string>
 
     <string name="ch_search_hint">搜索频道名称或频率</string>
-    <string name="ch_offline_hint">离线编辑模式：改动仅保存在本地，连接 BLE 后可写回电台。</string>
+    <string name="ch_offline_hint">连接蓝牙或 USB 后可读取、写入手台信道。</string>
     <string name="ch_read_radio">读取电台</string>
     <string name="ch_write_radio">写入电台</string>
     <string name="ch_show_empty">显示空频道</string>
@@ -108,7 +108,7 @@
     <string name="ch_clear_slot">清空该频道</string>
 
     <string name="settings_app_section">连接与语言</string>
-    <string name="settings_ble_row">蓝牙连接</string>
+    <string name="settings_ble_row">连接管理</string>
     <string name="settings_language">App 语言</string>
     <string name="settings_radio_section">电台设置</string>
     <string name="settings_not_read">尚未读取电台设置</string>

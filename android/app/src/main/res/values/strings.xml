@@ -98,7 +98,7 @@
     <string name="sat_tune_now">Tune VFO Now</string>
 
     <string name="ch_search_hint">Search name or frequency</string>
-    <string name="ch_offline_hint">Offline edit mode: changes stay local until written via BLE.</string>
+    <string name="ch_offline_hint">Connect via USB or Bluetooth to read or write radio channels.</string>
     <string name="ch_read_radio">Read Radio</string>
     <string name="ch_write_radio">Write Radio</string>
     <string name="ch_show_empty">Show Empty Slots</string>

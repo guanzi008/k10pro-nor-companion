@@ -3,6 +3,12 @@ package io.github.f0c.k10bleplus.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -153,6 +159,7 @@ fun ChannelsScreen(vm: RadioViewModel) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     OutlinedButton(
                                         onClick = { vm.readChannels() },
+                                        contentPadding = PaddingValues(horizontal=5.dp),
                                         enabled = bleState.isConnected && !isBusy,
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -162,6 +169,7 @@ fun ChannelsScreen(vm: RadioViewModel) {
                                     }
                                     Button(
                                         onClick = { vm.writeAllChannels() },
+                                        contentPadding = PaddingValues(horizontal=5.dp),
                                         enabled = bleState.isConnected && !isBusy && channels.isNotEmpty(),
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -171,7 +179,7 @@ fun ChannelsScreen(vm: RadioViewModel) {
                                     }
                                 }
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     listOf(64, 128, 256, K10MemoryMap.MAX_CHANNELS).forEach { limit ->
                                         FilterChip(
                                             selected = scanLimit == limit,
@@ -196,6 +204,7 @@ fun ChannelsScreen(vm: RadioViewModel) {
                             }
                         }
 
+                        if(displayed.any{!it.isEmpty})ChannelBands(displayed){editingChannel=it}
                         Text(
                             stringResource(R.string.ch_list_header, displayed.size),
                             style = MaterialTheme.typography.labelLarge,
@@ -393,4 +402,41 @@ private fun ChannelEditorDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }
     )
+}
+
+@Composable
+private fun ChannelBands(rows:List<K10Channel>,edit:(K10Channel)->Unit) {
+    val groups=remember(rows){rows.filterNot{it.isEmpty}.groupBy { when {
+        it.rxFreqMHz<136->0
+        it.rxFreqMHz<174->1
+        it.rxFreqMHz<400->2
+        it.rxFreqMHz<470->3
+        else->4
+    } }.toSortedMap()}
+    val edges=listOf(25,136,174,400,470,580)
+    Surface(shape=RoundedCornerShape(14.dp),color=Panel) {
+        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+            Text("接收频率分布 · 点按编辑",fontWeight=FontWeight.SemiBold,color=Ink)
+            groups.forEach { (i,channels)->
+                val lo=edges[i]
+                val hi=edges[i+1]
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text("$lo–$hi MHz",Modifier.width(105.dp),style=MaterialTheme.typography.labelMedium,color=Muted)
+                    Canvas(Modifier.weight(1f).height(34.dp).pointerInput(channels){
+                        detectTapGestures { pt->
+                            val freq=lo+pt.x/size.width*(hi-lo)
+                            channels.minByOrNull { kotlin.math.abs(it.rxFreqMHz-freq) }?.let(edit)
+                        }
+                    }){
+                        drawRect(Outline)
+                        for(ch in channels){
+                            val x=((ch.rxFreqMHz-lo)/(hi-lo)).coerceIn(0.0,1.0).toFloat()*size.width
+                            drawLine(Accent,Offset(x,3f),Offset(x,size.height-3f),2.dp.toPx())
+                        }
+                    }
+                    Text("  "+channels.size,style=MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
 }

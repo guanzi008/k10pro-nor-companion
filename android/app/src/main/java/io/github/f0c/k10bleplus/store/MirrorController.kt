@@ -23,6 +23,10 @@ data class MirrorState(
     val listening: Boolean = false,
     val switching: Boolean = false,
     val failed: Boolean = false,
+    val frameMs: Long = 0,
+    val fps: Float = 0f,
+    val voltage: Int? = null,
+    val signal: Int? = null,
     val releaseId: Int = 0
 )
 
@@ -52,6 +56,15 @@ class MirrorController(
         return { next.close() }
     }
 
+    var frameRate = 4
+    var sampleMeters = true
+    var paused = false
+        set(value) {
+            field=value
+            current?.wake?.trySend(Unit)
+        }
+    fun snapshot() { current?.let { it.single=true; it.wake.trySend(Unit) } }
+    suspend fun stopAndJoin() { current?.close(); worker?.join() }
     fun exit() { current?.close() }
     fun listen(on: Boolean) { current?.listen(on) }
     fun key(code: Int, long: Boolean) { current?.key(code,long) }
@@ -66,6 +79,8 @@ class MirrorController(
         var held = false
         var sent = false
         var ready = false
+        var single = false
+        var nextMeter = 0L
         var wantAudio = false
         var listening = false
         var holdAt = 0L
@@ -206,6 +221,7 @@ class MirrorController(
             var failures = 0
             var pageFailures = 0
             var mismatches = 0
+            var previous = 0L
             try {
                 while (!closed && connected()) {
                     if (!sent && !held && listening != wantAudio) audioChange(wantAudio)
@@ -218,6 +234,12 @@ class MirrorController(
                         }
                     }
                     if (closed || !connected()) break
+                    if (paused && ready && !single && !sent && !held && keys.isEmpty()) {
+                        withTimeoutOrNull(250L) { wake.receive() }
+                        continue
+                    }
+                    single=false
+                    val began = now()
                     val table = directory()
                     if (table==null) {
                         if (!sent && ++failures>=4) error("手台未返回屏幕，请核对工作台固件和 NOR 资源")
@@ -251,8 +273,25 @@ class MirrorController(
                         ready = true
                         update { it.copy(note=if (it.canTalk) "按住 PTT，对着手台麦克风讲话" else "当前固件不支持 PTT") }
                     }
-                    if (changed && ready) update { it.copy(screen=screen.copyOf()) }
-                    if (!urgent()) withTimeoutOrNull(if(sent && radio.isUsb) (holdAt-now()).coerceIn(1,145) else if(sent) 25L else if(listening) 185L else 70L) { wake.receive() }
+                    val ended = now()
+                    if (ready) update {
+                        it.copy(screen=if (changed || it.screen==null) screen.copyOf() else it.screen,
+                            frameMs=ended-began,
+                            fps=if (previous==0L || ended<=previous) 0f else 1000f/(ended-previous))
+                    }
+                    previous=ended
+                    // Meter polls share the same command queue as the screen.
+                    // Never delay a hold, UP, pending key or active audio.
+                    if (sampleMeters && ready && !urgent() && !held && !sent && !listening && now()>=nextMeter) {
+                        nextMeter=now()+4000
+                        try {
+                            val meter=radio.mirrorMeters()
+                            update { it.copy(voltage=meter?.gauge?.centivolts,
+                                signal=meter?.rssi?.takeIf { raw->raw>0 }?.let { raw->raw/2-160 }) }
+                        } catch(e:CancellationException){throw e}
+                        catch(_:Exception){ update {it.copy(voltage=null,signal=null)} }
+                    }
+                    if (!urgent()) withTimeoutOrNull(if(sent && radio.isUsb) (holdAt-now()).coerceIn(1,145) else if(sent) 25L else (1000L/frameRate.coerceIn(1,10)-(ended-began)).coerceAtLeast(if(listening) 120L else 25L)) { wake.receive() }
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { update { it.copy(screen=null,canTalk=false,failed=true,note=e.message ?: "镜像连接中断") } }

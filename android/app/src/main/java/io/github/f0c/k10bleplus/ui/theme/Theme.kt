@@ -1,6 +1,5 @@
 package io.github.f0c.k10bleplus.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -15,18 +14,20 @@ val K10Purple = Color(0xFFBF5AF2)
 val K10Teal = Color(0xFF64D2FF)
 
 private val DarkColors = darkColorScheme(
-    primary = K10Blue,
-    onPrimary = Color.White,
+    primary = Color(0xFF71B6FF),
+    onPrimary = Color(0xFF061C32),
     secondary = K10Green,
+    secondaryContainer = Color(0xff25476a),
+    onSecondaryContainer = Color(0xffb6dcff),
     tertiary = K10Orange,
     error = K10Red,
-    background = Color(0xFF000000),
+    background = Color(0xFF0E1116),
     onBackground = Color(0xFFF2F2F7),
-    surface = Color(0xFF1C1C1E),
+    surface = Color(0xFF171D26),
     onSurface = Color(0xFFF2F2F7),
-    surfaceVariant = Color(0xFF2C2C2E),
-    onSurfaceVariant = Color(0xFFAEAEB2),
-    outlineVariant = Color(0xFF38383A)
+    surfaceVariant = Color(0xFF212A36),
+    onSurfaceVariant = Color(0xFF9AA7B8),
+    outlineVariant = Color(0xFF2C3846)
 )
 
 private val LightColors = lightColorScheme(
@@ -36,9 +37,9 @@ private val LightColors = lightColorScheme(
     tertiary = Color(0xFFFF9500),
     error = Color(0xFFFF3B30),
     background = Color(0xFFF2F2F7),
-    onBackground = Color(0xFF1C1C1E),
+    onBackground = Color(0xFF171D26),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF1C1C1E),
+    onSurface = Color(0xFF171D26),
     surfaceVariant = Color(0xFFE5E5EA),
     onSurfaceVariant = Color(0xFF636366),
     outlineVariant = Color(0xFFD1D1D6)
@@ -46,7 +47,7 @@ private val LightColors = lightColorScheme(
 
 @Composable
 fun K10BlePlusTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
