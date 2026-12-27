@@ -240,3 +240,11 @@ input,select,button,summary{scroll-margin-block:70px 16px}
 #keypad[data-tx=true] [data-key="18"]{background:#b02f2b}
 @media(min-width:640px){.remote-body{grid-template-columns:1fr 1.1fr;align-items:center}}
 #sat-guide{text-wrap:balance}
+
+.channel-form{display:grid;grid-template-columns:1fr 1fr;width:100%;gap:8px}
+.channel-form label{display:grid;grid-template-columns:auto minmax(0,1fr);min-width:0}
+.channel-form input{width:100%;min-width:0}
+#sat-guide {text-align:left;flex-basis:180px;overflow-wrap:anywhere}
+#sat-mount{margin-left:6px}
+#sstv-modes{max-width:100%}
+@media(min-width:640px){.channel-form{width:auto;grid-template-columns:110px 110px auto auto}}

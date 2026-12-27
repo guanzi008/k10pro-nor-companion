@@ -18,6 +18,13 @@ export const SATELLITES = [
   { name: 'IO-86', id: 40931, hz: 435880000 },
   { name: 'UMKA-1 · SSTV', id: 57172, hz: 437625000 },
   { name: 'SONATE-2 · SSTV', id: 59112, hz: 145880000 },
+  { name: 'LilacSat-2 · FM / APRS', id: 40908, hz: 437200000 },
+  { name: 'RS38S · SSTV', id: 57189, hz: 437825000 },
+  { name: 'RS57S · SSTV', id: 57182, hz: 436080000 },
+  { name: 'RS27S · SSTV', id: 57203, hz: 436125000 },
+  { name: 'RS18S · SSTV', id: 67290, hz: 437350000 },
+  { name: 'RS95S · SSTV', id: 67291, hz: 436950000 },
+  { name: 'HC1PX · SSTV', id: 67279, hz: 437050000 },
 ];
 
 function checksum(line) {

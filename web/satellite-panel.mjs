@@ -11,6 +11,15 @@ export function bindSatellitePanel(el, showStatus, radioPanel) {
   list.replaceChildren(...SATELLITES.map((sat, i) => new Option(sat.name, String(i))));
   el('sat-frequency').value = formatMHz(SATELLITES[0].hz);
   const chosen = () => SATELLITES[Number(list.value)];
+  if(el('sat-kind')) el('sat-kind').onchange=event=>{
+    const old=list.value,kind=event.target.value;
+    list.replaceChildren(...SATELLITES.flatMap((sat,i)=>{
+      const matches=kind==='all' || sat.name.includes(kind) || (kind==='FM' && !/SSTV|APRS/.test(sat.name));
+      return matches ? [new Option(sat.name,String(i))]:[];
+    }));
+    if([...list.options].some(o=>o.value===old))list.value=old;
+    if(list.value!==old)list.dispatchEvent(new Event('change'));
+  };
 
   function updateButtons() {
     el('sat-from-gps').disabled = !radioPanel.gps();
@@ -36,17 +45,21 @@ export function bindSatellitePanel(el, showStatus, radioPanel) {
   function renderAim() {
     const pin = el('sat-dot'), note = el('sat-guide');
     pin.hidden = true;
-    if (!pointing) {note.textContent='将屏幕上沿指向卫星。';return;}
+    if (!pointing) {note.textContent=el('sat-mount')?.value==='rear'?'将手机背面指向卫星。':'将屏幕上沿指向卫星。';return;}
     if (!target) {note.textContent='请先计算过境。';return;}
     if (!heading) {note.textContent='等待手机方向…';return;}
     const dx=(target.azimuth-heading.azimuth+540)%360-180;
     const dy=target.elevation-heading.elevation;
-    const near=Math.abs(dx)<4 && Math.abs(dy)<4;
-    const move=(v,plus,minus)=>Math.abs(v)<4?'':(v>0?plus:minus)+Math.abs(v).toFixed(0)+'°';
+    const rad=Math.PI/180;
+    const a=heading.elevation*rad,b=target.elevation*rad;
+    const cosine=Math.sin(a)*Math.sin(b)+Math.cos(a)*Math.cos(b)*Math.cos(dx*rad);
+    const error=Math.acos(Math.max(-1,Math.min(1,cosine)))/rad;
+    const near=error<=5;
+    const move=(v,plus,minus)=>Math.abs(v)<3?'':(v>0?plus:minus)+Math.abs(v).toFixed(0)+'°';
     const guide=near?'已对准': [move(dx,'右转','左转'),move(dy,'抬高','压低')].filter(Boolean).join(' · ');
-    note.textContent=(target.elevation < 0 ? '地平线下 · ' : '') + guide +
+    note.textContent=(target.elevation < 0 ? '地平线下 · ' : '') + guide + ' · 偏差 '+error.toFixed(1)+'°' +
       (heading.uncalibrated ? ' · 请校准指南针' : heading.trueNorth ? ' · 真北' : ' · 磁北');
-    pin.style.left=(50+Math.max(-43,Math.min(43,dx*.55)))+'%';
+    pin.style.left=(50+Math.max(-43,Math.min(43,dx*.55*Math.cos(b))))+'%';
     pin.style.top=(50-Math.max(-40,Math.min(40,dy)))+'%';
     pin.dataset.aligned=String(near);
     pin.hidden=false;
@@ -57,10 +70,11 @@ export function bindSatellitePanel(el, showStatus, radioPanel) {
     el('sat-aim').textContent=on?'关闭指向':'手机指向';
     el('sat-reticle').hidden=!on;
     renderAim();
-    MobileBluetooth.post({action:'pointing',enabled:on});
+    MobileBluetooth.post({action:'pointing',enabled:on,rear:el('sat-mount')?.value==='rear'});
   }
   if (el('sat-aim')) {
     el('sat-aim').onclick=()=>switchAim(!pointing);
+    el('sat-mount').onchange=()=>pointing?switchAim(true):renderAim();
     el('sat-phone').onclick=()=>{
       showStatus(note,'正在获取手机位置…');
       MobileBluetooth.post({action:'phone-fix'});
@@ -74,7 +88,11 @@ export function bindSatellitePanel(el, showStatus, radioPanel) {
         height=d.alt; changeInputs();
         showStatus(note,'已获取手机位置，精度约 '+Math.round(d.accuracy)+' 米。');
       }
-      if (pointing && Number.isFinite(d.azimuth)) {heading=d;renderAim();}
+      if (pointing && Number.isFinite(d.azimuth)) {const alpha=0.55;
+        const delta=heading ? (d.azimuth-heading.azimuth+540)%360-180 : 0;
+        heading=heading ? {...d,azimuth:(heading.azimuth+delta*alpha+360)%360,
+          elevation:heading.elevation+alpha*(d.elevation-heading.elevation)} : d;
+        renderAim();}
     });
     globalThis.addEventListener('k10-background',()=>{ if(pointing) switchAim(false); });
     globalThis.addEventListener('k10-page',e=>{if(pointing && e.detail!=='satellite')switchAim(false)});
@@ -84,6 +102,7 @@ export function bindSatellitePanel(el, showStatus, radioPanel) {
     calculation?.abort();
     if (tracking) void stopTracking(true);
     prediction = null;
+    if (pointing) switchAim(false);
     if (el('sat-aim')) aim(null);
     el('sat-results').hidden = true;
     showStatus(note, '设置观测位置后计算过境。');

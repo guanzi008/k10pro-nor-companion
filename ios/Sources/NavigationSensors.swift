@@ -40,7 +40,7 @@ final class NavigationSensors: NSObject, CLLocationManagerDelegate {
         output?(["lat":fix.coordinate.latitude, "lon":fix.coordinate.longitude,
                  "alt":fix.verticalAccuracy >= 0 ? fix.altitude : 0, "accuracy":fix.horizontalAccuracy])
     }
-    func point(_ enabled: Bool) {
+    func point(_ enabled: Bool, rear: Bool = false) {
         motion.stopDeviceMotionUpdates()
         guard enabled else { return }
         let frames = CMMotionManager.availableAttitudeReferenceFrames()
@@ -61,11 +61,15 @@ final class NavigationSensors: NSObject, CLLocationManagerDelegate {
             // Rotate the top edge of the visible screen into north/west/up.
             let r = sample.attitude.rotationMatrix
             let n,w,z: Double
-            switch self.orientation?() ?? .portrait {
-            case .landscapeLeft: (n,w,z) = (-r.m11,-r.m12,-r.m13)
-            case .landscapeRight: (n,w,z) = (r.m11,r.m12,r.m13)
-            case .portraitUpsideDown: (n,w,z) = (-r.m21,-r.m22,-r.m23)
-            default: (n,w,z) = (r.m21,r.m22,r.m23)
+            if rear {
+                (n,w,z) = (-r.m31,-r.m32,-r.m33)
+            } else {
+                switch self.orientation?() ?? .portrait {
+                case .landscapeLeft: (n,w,z) = (-r.m11,-r.m12,-r.m13)
+                case .landscapeRight: (n,w,z) = (r.m11,r.m12,r.m13)
+                case .portraitUpsideDown: (n,w,z) = (-r.m21,-r.m22,-r.m23)
+                default: (n,w,z) = (r.m21,r.m22,r.m23)
+                }
             }
             let az = (atan2(-w,n) * 180 / .pi + 360).truncatingRemainder(dividingBy:360)
             let el = atan2(z,hypot(n,w)) * 180 / .pi

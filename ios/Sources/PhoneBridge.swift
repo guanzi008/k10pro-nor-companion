@@ -47,7 +47,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
             return
         }
         if action == "phone-fix" { sensors.locate(); return }
-        if action == "pointing" { sensors.point(request["enabled"] as? Bool == true); return }
+        if action == "pointing" { sensors.point(request["enabled"] as? Bool == true, rear:request["rear"] as? Bool == true); return }
         if action.hasPrefix("file-") { acceptMedia(action, request); return }
         if action == "orbit-fetch" { requestOrbit(request); return }
         guard let token = request["session"] as? String, !token.isEmpty, token.count <= 64 else { return }
