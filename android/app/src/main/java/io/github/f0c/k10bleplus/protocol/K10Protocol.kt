@@ -125,7 +125,7 @@ object K10Protocol {
         val rawPayload: ByteArray
     )
 
-    class StreamParser {
+    class StreamParser(private val bleAudio: Boolean = false) {
         private var buffer = ByteArray(0)
 
         @Synchronized
@@ -152,12 +152,25 @@ object K10Protocol {
                 }
                 if (buf.size < 4) break
                 val payloadLen = (buf[2].toInt() and 0xFF) or ((buf[3].toInt() and 0xFF) shl 8)
-                if (payloadLen < 4 || payloadLen > 244) {
+                if (payloadLen < 4 || payloadLen > 244 ||
+                    (bleAudio && buf.size >= 8 && buf.readU16LE(6) != payloadLen-4)) {
                     buf = buf.copyOfRange(2, buf.size)
                     continue
                 }
                 val totalLen = 8 + payloadLen
-                if (buf.size < totalLen) break
+                if (buf.size < totalLen) {
+                    // A bridge can truncate 07E6 and forward a shorter reply
+                    // immediately afterwards. Only a complete, CRC-verified
+                    // workbench frame may supersede the unfinished audio.
+                    if (bleAudio && buf.size >= 8 && buf.readU16LE(4) == IND_ADPCM) {
+                        val next = nextAudioOrStatus(buf)
+                        if (next >= 0) {
+                            buf = buf.copyOfRange(next, buf.size)
+                            continue
+                        }
+                    }
+                    break
+                }
 
                 if ((buf[totalLen - 2].toInt() and 0xFF) != 0xDC || (buf[totalLen - 1].toInt() and 0xFF) != 0xBA) {
                     buf = buf.copyOfRange(2, buf.size)
@@ -167,7 +180,8 @@ object K10Protocol {
                 val payload = buf.copyOfRange(4, 4 + payloadLen)
                 val receivedCrc = buf.readU16LE(4 + payloadLen)
                 if (payload.readU16LE(2) != payloadLen - 4 ||
-                    (!allowPlaceholder || receivedCrc != 0xFFFF) && receivedCrc != crc16_8408(payload)) {
+                    (!allowPlaceholder || receivedCrc != 0xFFFF || (bleAudio && payload.readU16LE(0) == IND_ADPCM)) &&
+                    receivedCrc != crc16_8408(payload)) {
                     buf = buf.copyOfRange(2, buf.size)
                     continue
                 }
@@ -182,6 +196,25 @@ object K10Protocol {
 
             buffer = buf
             return frames
+        }
+
+        private fun nextAudioOrStatus(data: ByteArray): Int {
+            for (start in 8..data.size-12) {
+                if (data.readU16LE(start) != 0xcdab) continue
+                val length = data.readU16LE(start+2)
+                val end = start+4+length
+                if (end+4 > data.size || data.readU16LE(start+6) != length-4 ||
+                    data.readU16LE(end+2) != 0xbadc) continue
+                val known = when (data.readU16LE(start+4)) {
+                    REP_AUDIO, IND_AUDIO_STATUS -> length == 16
+                    Stock53.CMD_STATUS+1 -> length == 100
+                    IND_ADPCM -> length == 169 || length == 233
+                    else -> false
+                }
+                if (known && data.readU16LE(end) == crc16_8408(data.copyOfRange(start+4,end)))
+                    return start
+            }
+            return -1
         }
 
         private fun findHeader(data: ByteArray): Int {
@@ -328,8 +361,10 @@ object K10Protocol {
         return packFrame(CMD_APRS_CFG_WRITE, body.toByteArray())
     }
 
-    fun makeAudioCommand(op: Int, compact: Boolean = false): ByteArray =
-        packFrame(CMD_AUDIO, byteArrayOf((op and 0xFF).toByte(), if (op == 1 && compact) 0x40 else 0))
+    fun makeAudioCommand(op: Int, compact: Boolean = false, borrowReport: Boolean = false): ByteArray {
+        val flags = (if (compact) 0x40 else 0) or (if (borrowReport) 0x80 else 0)
+        return packFrame(CMD_AUDIO, byteArrayOf(op.toByte(), if (op == 1) flags.toByte() else 0))
+    }
 
     private fun toStockDDMM(absDeg: Double): Long {
         val d = floor(absDeg)
@@ -345,7 +380,8 @@ data class K10AudioReply(
     val capturing: Boolean,
     val dropped: Int,
     val sent: Int,
-    val hooked: Boolean
+    val hooked: Boolean,
+    val reportPending: Boolean = false
 ) {
     companion object {
         fun decode(b: ByteArray): K10AudioReply? {
@@ -356,7 +392,8 @@ data class K10AudioReply(
                 capturing = (b[2].toInt() and 0xFF) != 0,
                 dropped = b.readU16LE(5),
                 sent = b.readU16LE(7),
-                hooked = (b[9].toInt() and 0xFF) != 0
+                hooked = (b[9].toInt() and 0xFF) != 0,
+                reportPending = b[0].toInt() == 2 && b[4].toInt() == 1
             )
         }
     }

@@ -515,17 +515,17 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             refreshTelemetry()
             return
         }
-        if (!ble.isUsb && _reportMode.value !in 0..1) {
-            audio.setStreamState(AudioStreamState.Failed("请先将蓝牙上报切换到原厂 APRS 模式"))
+        if (!ble.audioAllowed) {
+            audio.setStreamState(AudioStreamState.Failed("请更新工作台固件，或将蓝牙上报切换到原厂 APRS 模式"))
             return
         }
         val generation = connectionGeneration
         audio.setStreamState(AudioStreamState.Starting)
         if (!ble.isUsb && audio.boost.value) audio.setHooked(ble.requestConnectionPriority(high = true))
         try {
-            val rep = ble.audio(1)
+            val started = ble.audio(1)
             if (generation != connectionGeneration || !audio.wanted.value) return
-            if (rep.status == 0) {
+            if (started) {
                 audio.setStreamState(AudioStreamState.On)
             } else {
                 audio.setStreamState(AudioStreamState.Failed("请退出短波、发射或插件后再开启音频"))
@@ -712,9 +712,24 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     if (generation != connectionGeneration || !ble.canReadStock) return
                     val recovered = !_liveReady.value
                     applyLiveStatus(status)
-                    if (audio.wanted.value && (recovered || audio.streamState.value == AudioStreamState.Waiting ||
-                        (audio.streamState.value == AudioStreamState.On &&
-                        !status.audio && (ble.isUsb || status.reportMode in 0..1)))) startAudioStreamNow()
+                    if (audio.wanted.value) {
+                        val state = audio.streamState.value
+                        if (recovered || state == AudioStreamState.Waiting ||
+                            (state == AudioStreamState.On && !status.audio && ble.audioAllowed)) {
+                            startAudioStreamNow()
+                        } else if (state == AudioStreamState.On && status.audio && !ble.isUsb) {
+                            try {
+                                ble.checkAudioDelivery(status) { audio.wanted.value && generation == connectionGeneration }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                if (generation == connectionGeneration && audio.wanted.value) {
+                                    appendLog("蓝牙音频检查失败 · ${e.message}")
+                                    if (!ble.audioOn) audio.setStreamState(AudioStreamState.Waiting)
+                                }
+                            }
+                        }
+                    }
                     return
                 } catch (e: Exception) {
                     if (generation != connectionGeneration || !ble.canReadStock) return

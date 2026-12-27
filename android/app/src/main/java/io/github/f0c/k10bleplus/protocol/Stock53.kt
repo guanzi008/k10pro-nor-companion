@@ -219,8 +219,11 @@ object Stock53 {
     data class LiveStatus(
         val activeSide: Int, val receiveSide: Int, val reportMode: Int, val control: Int,
         val battery: Int, val rssi: Int, val noise: Int, val glitch: Int,
-        val audio: Boolean, val gpsEnabled: Boolean, val gps: Gps?, val sides: List<K10Channel>, val gauge: Gauge? = null
+        val audio: Boolean, val gpsEnabled: Boolean, val gps: Gps?, val sides: List<K10Channel>, val gauge: Gauge? = null,
+        val bleAudio: BleAudio? = null
     )
+
+    data class BleAudio(val capturing: Boolean, val frameBytes: Int, val attempted: Int)
 
     fun liveStatus(body: ByteArray): LiveStatus? {
         if (body.size != 96 || body.u8(0) != 1 || body.u8(1) > 1 || body.u8(10) > 1) return null
@@ -249,7 +252,9 @@ object Stock53 {
                     squelch = body.u8(at + 13), aprs = body.u8(at + 14) == 1,
                     freqReverse = reverse, name = decodeName(body, at + 16, 10)
                 )
-            }, gauge(body)
+            }, gauge(body),
+            if (body.u8(95) == 0x38 && body.u8(59) == 0x80)
+                BleAudio(body.u8(60) == 1, body.u8(61), body.readU16LE(62)) else null
         )
     }
 

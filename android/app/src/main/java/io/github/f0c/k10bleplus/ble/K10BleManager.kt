@@ -170,12 +170,16 @@ class K10BleManager(private val context: Context) {
     @Volatile var usbPanel = false
         private set
     @Volatile private var compactAudio = false
+    private val delivery = BleAudioDelivery()
+    private val audioMutex = Mutex()
+    val audioAllowed: Boolean get() = isUsb || lastStockStatus?.bleAudio != null ||
+        (lastStockStatus?.reportMode ?: 0) in 0..1
     private var failedHealthChecks = 0
     @Volatile var enhanced = false
         private set
     private var usbHeartbeat: Job? = null
     private val discoveredMap = LinkedHashMap<String, BluetoothDevice>()
-    private val parser = K10Protocol.StreamParser()
+    private val parser = K10Protocol.StreamParser(bleAudio = true)
     private val reports = StockReports()
     private val cmdMutex = Mutex()
     private val writeMutex = Mutex()
@@ -521,6 +525,7 @@ class K10BleManager(private val context: Context) {
         usbPanel = false
         enhanced = false
         compactAudio = false
+        delivery.resetLink()
         usbHeartbeat?.cancel()
         usbHeartbeat = null
         if (oldUsb != null) runCatching { oldUsb.close() }
@@ -716,7 +721,7 @@ class K10BleManager(private val context: Context) {
 
     private fun handleIncomingBytes(data: ByteArray) {
         if (data.isEmpty()) return
-        when (lastStockStatus?.reportMode) {
+        if (!audioOn || isUsb) when (lastStockStatus?.reportMode) {
             6 -> reports.receiveKiss(data) { onAprsFrameReceived?.invoke(it) }
             7, null -> reports.receiveNmea(data) { onRadioPosition?.invoke(it) }
         }
@@ -736,10 +741,11 @@ class K10BleManager(private val context: Context) {
                 }
             }
             K10Protocol.IND_AUDIO_STATUS -> {
+                if (audioOn && !isUsb && f.body.size == 12) delivery.carrier(f.body[0].toInt() == 1)
                 onAudioStatus?.invoke(f.body)
             }
             K10Protocol.IND_ADPCM -> {
-                if (audioOn) {
+                if (audioOn && (isUsb || delivery.accept(f.body))) {
                     lastAudioFrameUptimeMs = nowMs
                     onAdpcmFrame?.invoke(f.body, nowMs)
                 }
@@ -1113,21 +1119,87 @@ class K10BleManager(private val context: Context) {
         check(rep.body.size == 2 && rep.body[0].toInt() == 0) { "手台忙，未能重新载入信道" }
     }
 
-    suspend fun audio(op: Int): K10AudioReply {
+    private suspend fun audioRequest(op: Int): K10AudioReply {
+        val command = K10Protocol.makeAudioCommand(op, compactAudio && !delivery.shortOnly,
+            !isUsb && lastStockStatus?.bleAudio != null)
+        val rep = sendCommand(command, K10Protocol.REP_AUDIO, 3000L)
+        return checkNotNull(K10AudioReply.decode(rep.body)) { "手台音频状态格式不符" }
+    }
+
+    suspend fun audio(op: Int): Boolean {
+        val token = generation
+        return audioMutex.withLock {
+            check(token == generation)
+            setAudio(op, token)
+        }
+    }
+
+    private suspend fun setAudio(op: Int, token: Long): Boolean {
         checkWorkbench()
-        if (op == 1 && !isUsb) check((lastStockStatus?.reportMode ?: 0) in 0..1) { "请在手台切换到原厂 APRS 上报模式" }
-        if (op == 1) audioOn = true
+        val start = op == 1
+        if (start) {
+            check(audioAllowed) { "请更新工作台固件，或在手台切换到原厂 APRS 上报模式" }
+            lastAudioFrameUptimeMs = 0
+            delivery.start()
+            audioOn = true // 07E6 may precede the command acknowledgement.
+        }
         try {
-            val rep = sendCommand(K10Protocol.makeAudioCommand(op,compactAudio), K10Protocol.REP_AUDIO, 3000L)
-            val parsed = K10AudioReply.decode(rep.body) ?: throw IllegalStateException("Invalid 0x07E1 reply")
-            if (op <= 1) {
-                audioOn = (op == 1 && parsed.status == 0)
-                log("Audio ${if (op == 1) "ON" else "OFF"}, status=${parsed.status}, hooked=${parsed.hooked}")
+            var result = try {
+                audioRequest(op)
+            } catch (e: IllegalStateException) {
+                if (e is CancellationException || token != generation || !start || isUsb || !canReadStock) throw e
+                if (delivery.received) {
+                    log("未收到开启回执，已收到蓝牙音频帧")
+                    return true
+                }
+                // Never repeat an ambiguous start. Read the actual radio state.
+                try {
+                    audioRequest(2)
+                } catch (timeout: IllegalStateException) {
+                    if (timeout is CancellationException || token != generation || !delivery.received) throw timeout
+                    log("已收到蓝牙音频帧，继续接收")
+                    return true
+                }
             }
-            return parsed
+            var retries = 0
+            while (result.reportPending && start && !isUsb && retries++ < 4) {
+                delay(220)
+                check(token == generation)
+                result = audioRequest(op)
+            }
+            check(token == generation)
+            audioOn = result.on && result.status == 0
+            if (result.reportPending) error("手台正在发送上报数据，稍后再开启音频")
+            val size = if (compactAudio && !delivery.shortOnly) 241 else 177
+            log("音频${if (audioOn) "已开启 · $size B" else "已关闭"} · 状态 ${result.status}")
+            return result.status == 0 && result.on == start
         } catch (e: Exception) {
-            if (op == 1) audioOn = false
+            if (token == generation && start) audioOn = false
             throw e
+        }
+    }
+
+    suspend fun checkAudioDelivery(status: Stock53.LiveStatus, wanted: () -> Boolean) {
+        if (isUsb || !compactAudio || delivery.shortOnly || !status.audio) return
+        val token = generation
+        fun current() = token == generation && wanted() && audioOn && !hasRecentAudioTraffic
+        audioMutex.withLock {
+            if (!current()) return
+            val progress = status.bleAudio ?: run {
+                // 0.4.0 has the counters only in 07E1. Avoid extra traffic
+                // when the receiver is quiet.
+                if (!delivery.opened) return
+                val r = audioRequest(2)
+                if (!r.on || r.status != 0) return
+                Stock53.BleAudio(r.capturing, 241, (r.sent + r.dropped) and 0xffff)
+            }
+            if (!current() || !delivery.missing(progress)) return
+            log("手台采集计数 ${progress.attempted}，未收到完整的 241 B 音频，切换到 177 B")
+            delivery.useShortFrames()
+            if (status.bleAudio == null) {
+                if (!setAudio(0,token) || token != generation || !wanted()) return
+            }
+            check(setAudio(1,token)) { "未能切换蓝牙音频帧长" }
         }
     }
 
