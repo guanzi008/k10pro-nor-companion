@@ -18,10 +18,10 @@ export class MobileBluetooth {
     else globalThis.webkit.messageHandlers.k10Ble.postMessage(message);
   }
 
-  static async request({ signal, timeoutMs = 12000 } = {}) {
-    const connection = new MobileBluetooth();
+  static async request({ signal, timeoutMs = 12000, transport = 'ble' } = {}) {
+    const connection = new MobileBluetooth(transport);
     try {
-      await connection.command('connect', {}, { signal, timeout: Math.max(timeoutMs, 60000) });
+      await connection.command('connect', {transport}, { signal, timeout: Math.max(timeoutMs, 60000) });
       return connection;
     } catch (error) {
       connection.close();
@@ -84,9 +84,9 @@ export class MobileBluetooth {
     });
   }
 
-  constructor() {
-    this.kind = 'ble';
-    this.protocolProfile = DEFAULT_K8_BLE_PROFILE;
+  constructor(kind = 'ble') {
+    this.kind = kind;
+    this.protocolProfile = kind === 'serial' ? {wireMode:'xor',responseChecksum:'placeholder'} : DEFAULT_K8_BLE_PROFILE;
     this.queue = new ByteQueue();
     this.pending = new Map();
     this.id = 0;
@@ -102,7 +102,7 @@ export class MobileBluetooth {
   }
 
   command(action, data = {}, { signal, timeout = 9000 } = {}) {
-    if (this.closed || signal?.aborted) return Promise.reject(new Error('蓝牙连接已取消'));
+    if (this.closed || signal?.aborted) return Promise.reject(new Error('连接已取消'));
     const id = ++this.id;
     return new Promise((resolve, reject) => {
       const finish = error => {
@@ -111,8 +111,8 @@ export class MobileBluetooth {
         signal?.removeEventListener('abort', cancel);
         if (error) reject(error); else resolve();
       };
-      const cancel = () => finish(new Error('蓝牙连接已取消'));
-      const timer = setTimeout(() => finish(new Error('等待蓝牙响应超时')), timeout);
+      const cancel = () => finish(new Error('连接已取消'));
+      const timer = setTimeout(() => finish(new Error('等待连接响应超时')), timeout);
       this.pending.set(id, finish);
       signal?.addEventListener('abort', cancel, { once: true });
       try { MobileBluetooth.post({ session: this.session, id, action, ...data }); }
@@ -144,6 +144,6 @@ export class MobileBluetooth {
   close() {
     if (this.closed) return;
     try { MobileBluetooth.post({ session: this.session, action: 'disconnect' }); }
-    finally { this.finish(new Error('蓝牙连接已断开')); }
+    finally { this.finish(new Error('手台已断开')); }
   }
 }

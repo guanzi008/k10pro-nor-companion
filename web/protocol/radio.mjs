@@ -240,20 +240,29 @@ export class RadioSession {
   }
 
   async detectLive() {
-    if (!this.identity || this.locked || this.transport.kind !== 'ble') return null;
+    if (!this.identity || this.locked || (this.transport.kind === 'serial' && this.installerVersion !== 15)) return null;
     const reply = await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS + 1, undefined, { optional: true });
     if (!reply) return null;
     const status = parseLiveStatus(reply.payload);
     this.canPauseReport = status.canPauseReport;
     this.live = true;
+    if (this.transport.kind === 'serial' && !this.heartbeat) {
+      this.heartbeat = setInterval(() => {
+        if (this.closed || !this.live || this.renewing) return;
+        this.renewing = true;
+        this.renew().catch(error => {
+          if (!this.closed) { this.close(error); this.onDisconnect(error); }
+        }).finally(() => { this.renewing = false; });
+      }, 1500);
+    }
     return status;
   }
 
   async liveStatus() {
     this.requireLive();
     const reply = await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS + 1, undefined,
-      {optional: this.audioActive, replyMs: 1800});
-    if (!reply) throw new ProtocolError('未收到实时状态，继续收音', 'TIMEOUT');
+      {optional: true, replyMs: 1800});
+    if (!reply) throw new ProtocolError('手台未返回实时状态，稍后重试', 'TIMEOUT');
     const state = parseLiveStatus(reply.payload);
     if (!state.audio) this.audioActive = false;
     return state;
@@ -264,7 +273,32 @@ export class RadioSession {
     checkLiveAck(await this.request(buildTune(options), LIVE.TUNE + 1));
   }
 
+  renew() {
+    const data = encodeFrame(encodeMessage(LIVE.KEEP, Uint8Array.of(1)), this.profile);
+    return this.run(() => this.writeFrame(data));
+  }
+
+  async selectSide(side) {
+    this.requireLive();
+    if (![0,1].includes(side)) throw Error('请选择 A 或 B');
+    this.panelSequence = ((this.panelSequence ?? 0) + 1) & 255;
+    const seq = this.panelSequence, data = new Uint8Array(8);
+    view(data).setUint32(0, this.sessionId, true);
+    data.set([seq,8,10,0x40 + side],4);
+    const reply = await this.request(encodeMessage(0x07d8,data),0x07d9,
+      body => body.length === 20 && body[0] === seq && body[1] === 8 && body[3] === 1,
+      {optional:true, replyMs:1600});
+    if (reply?.payload[2]) throw Error('请先退出临时调频、短波或插件');
+    for (let n=0; n<4; n++) {
+      await new Promise(r => setTimeout(r, 170));
+      const state = await this.liveStatus();
+      if (state.selected === side) return state;
+    }
+    throw Error('手台未确认主侧切换');
+  }
+
   async keepTuning() {
+    if (this.audioActive && this.canPauseReport) return this.renew();
     this.requireLive();
     checkLiveAck(await this.request(encodeMessage(LIVE.KEEP), LIVE.KEEP + 1));
   }
@@ -284,10 +318,10 @@ export class RadioSession {
 
   async receiveAudio(on) {
     this.requireLive();
-    if (on && this.mode !== 'stock' && !this.canPauseReport) throw new Error('接收音频需要选择原厂 APRS 上报模式');
+    if (on && this.transport.kind === 'ble' && this.mode !== 'stock' && !this.canPauseReport) throw new Error('接收音频需要选择原厂 APRS 上报模式');
     // Request 8 kHz / 177 B. A new radio can temporarily pause KISS or NMEA.
     const command = op => this.request(encodeMessage(LIVE.AUDIO,
-      Uint8Array.of(op, op === 1 && this.canPauseReport ? 0x80 : 0)), LIVE.AUDIO + 1,
+      Uint8Array.of(op, op === 1 && this.transport.kind === 'ble' && this.canPauseReport ? 0x80 : 0)), LIVE.AUDIO + 1,
       undefined, { optional: true, replyMs: 1800 });
     const earlier = this.audioActive;
     if (on) {
@@ -398,6 +432,7 @@ export class RadioSession {
 
   close(error = new Error('手台已断开')) {
     if (this.closed) return;
+    clearInterval(this.heartbeat);
     this.closed = true;
     this.pending?.reject(error);
     this.pending = null;
