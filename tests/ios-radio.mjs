@@ -14,10 +14,10 @@ const pw = process.env.K10_PLAYWRIGHT
 const browser = await pw[process.env.K10_ENGINE ?? 'chromium'].launch();
 const entry = pathToFileURL(resolve(process.env.K10_SITE ?? 'ios/Site', 'index.html')).href;
 try {
-  for (const [variant, width] of [['main',390],['mainDirect',320]]) {
+  for (const serial of [false,true]) for (const [variant, width] of [['main',390],['mainDirect',320]]) {
     const page = await browser.newPage({viewport:{width,height:844}, isMobile:true, hasTouch:true});
     page.setDefaultTimeout(9500);
-    const board = armBle(python, archive, variant);
+    const board = armBle(python, archive, variant, { serial, panel:serial, mtu:serial?64:20 });
     const errors = [], files = [], writes = [];
     let session, currentFile;
     page.on('pageerror', e => errors.push(e.message));
@@ -38,7 +38,10 @@ try {
           }
           return;
         }
-        if (action === 'connect') session = message.session;
+        if (action === 'connect') {
+          session = message.session;
+          assert.equal(message.transport,serial?'serial':'ble');
+        }
         assert.equal(message.session,session);
         if (action === 'write') {
           const b = Buffer.from(data,'base64');
@@ -65,7 +68,7 @@ try {
         await page.click('.connection summary');
         await page.selectOption('#report-mode','kiss');
       }
-      await page.click('#ble');
+      await page.click(serial?'#usb':'#ble');
       await page.waitForSelector('#vfo-a strong');
       assert.match(await page.innerText('#vfo-a'), /435\.00000/);
       assert.match(await page.innerText('#vfo-b'), /145\.37500/);
@@ -82,7 +85,7 @@ try {
       await page.click('#audio-power');
       await page.waitForFunction(() => document.querySelector('#audio-power').textContent.includes('关闭') &&
         !document.querySelector('#audio-power').disabled);
-      assert.ok(writes.some(b => b.readUInt16LE(4)===0x7e0 && b[8]===1 && b[9]===128));
+      if (!serial) assert.ok(writes.some(b => b.readUInt16LE(4)===0x7e0 && b[8]===1 && b[9]===128));
       await board.send('audio');
       await page.waitForSelector('#recordings audio');
       await page.waitForFunction(() => document.querySelector('#recording-location').textContent.includes('已存入'));
@@ -104,7 +107,7 @@ try {
       await page.click('#disconnect');
       await page.waitForSelector('#ble');
       assert.deepEqual(errors,[]);
-      console.log(variant, width, 'A/B, voltage, VFO retune/restore, 17 B replies, WAV archive + export, GB2312 OK');
+      console.log(variant, serial?'USB':'BLE', width, 'A/B, voltage, VFO retune/restore, 17 B replies, WAV archive + export, GB2312 OK');
     } catch (e) {
       console.error(errors,await page.locator('body').innerText(),writes.map(b => b.readUInt16LE(4).toString(16)));
       throw e;

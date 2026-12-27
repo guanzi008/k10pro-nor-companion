@@ -6,24 +6,25 @@
   <meta name="theme-color" content="#162624">
   <title>K10 Pro 工作台</title>
   <link rel="stylesheet" href="./style.css">
+  <script defer src="./sstv.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
   <header class="top">
     <div class="wrap masthead">
       <strong class="brand">K10 Pro <span>工作台</span></strong>
-      <a class="source" href="https://github.com/guanzi008/k10pro-nor-companion" target="_blank" rel="noopener">v0.4.1 ↗</a>
+      <a class="source" href="https://github.com/guanzi008/k10pro-nor-companion" target="_blank" rel="noopener">v0.5.0 ↗</a>
     </div>
   </header>
   <main class="wrap">
     <section id="radio">
       <section class="card connection" aria-label="连接手台">
         <div class="section-head">
-          <h1>蓝牙连接</h1>
-          <button id="ble" type="button">选择手台</button>
+          <h1>手台连接</h1>
+          <div class="connect-actions"><button id="ble" type="button">蓝牙</button><button id="usb" type="button" class="secondary">USB</button></div>
           <button id="disconnect" type="button" class="secondary" hidden>断开连接</button>
         </div>
-        <p id="radio-status" class="status" role="status">请开启手台蓝牙，在附近设备中选择 UV-K10Pro。</p>
+        <p id="radio-status" class="status" role="status">开启蓝牙选择 UV-K10Pro，或用数据线直连手台。</p>
         <details class="subpanel">
           <summary>蓝牙上报设置</summary>
           <label for="report-mode">与机身上报模式保持一致</label>
@@ -46,10 +47,13 @@
         <p id="live-note" class="hint" role="status">请连接安装了 8.01.53 工作台固件的手台。</p>
         <div id="live-controls" hidden>
           <div id="vfo-display" class="live-lcd" aria-label="A/B 接收状态">
-            <div id="vfo-a" class="vfo-line"></div>
-            <div id="vfo-b" class="vfo-line"></div>
+            <button type="button" id="vfo-a" class="vfo-line"></button>
+            <button type="button" id="vfo-b" class="vfo-line"></button>
             <div class="lcd-status"><span id="live-meter"></span><span id="live-gps"></span></div>
           </div>
+          <div class="steps"><button class="secondary" type="button" data-step="-1" aria-label="降低频率">−</button>
+          <select id="step-hz" aria-label="调频步进"><option value="1000">1 kHz</option><option value="2500">2.5 kHz</option><option value="5000">5 kHz</option><option value="6250">6.25 kHz</option><option value="10000">10 kHz</option><option selected value="12500">12.5 kHz</option><option value="25000">25 kHz</option></select>
+          <button class="secondary" type="button" data-step="1" aria-label="升高频率">＋</button></div>
           <form id="tune-form" class="control-grid" novalidate>
             <label>接收侧<select id="tune-side"><option value="0">A</option><option value="1">B</option></select></label>
             <label>频率 MHz <input id="tune-frequency" inputmode="decimal" placeholder="145.50000" required></label>
@@ -60,7 +64,7 @@
               <button id="restore-tune" class="secondary" type="button" disabled>恢复机身设置</button></div>
           </form>
           <details class="subpanel" id="audio-panel" open>
-            <summary>蓝牙接收音频</summary>
+            <summary>接收音频</summary>
             <p class="hint" id="audio-note">选择原厂 APRS 上报模式后可开启。</p>
             <div class="option-row">
               <label><input id="audio-play" type="checkbox" checked> 实时播放</label>
@@ -74,6 +78,7 @@
             <p id="audio-counts" class="hint"></p>
             <div id="sstv-result" hidden>
               <p id="sstv-note" class="hint" role="status"></p>
+              <canvas id="sstv-canvas" hidden></canvas>
               <img id="sstv-image" alt="手台收到的 SSTV 图像" hidden>
               <button id="sstv-save" type="button" class="secondary" hidden>保存图像</button>
             </div>
@@ -96,8 +101,10 @@
       </section>
       <section class="card" id="sstv-card" aria-labelledby="sstv-title" hidden>
         <h2 id="sstv-title">SSTV 图像</h2>
+        <label>识别范围<select id="sstv-modes"><option value="all">全部 14 种模式</option><option value="sat">卫星 · Robot / PD</option></select></label>
         <label>导入 WAV 录音<input id="sstv-import" type="file" accept=".wav,audio/wav,audio/x-wav"></label>
-        <p class="hint">支持工作台录音及 8–48 kHz、16 位单声道 PCM WAV。</p>
+        <p class="hint">支持 8–48 kHz 单声道 PCM 16 位。图片自动保存至「文件」里的工作台 SSTV 目录。</p>
+        <button type="button" id="sstv-cancel" hidden>停止解码</button><div class="option-row" id="sstv-gallery"></div>
       </section>
       <section class="card" id="recordings-card" aria-labelledby="recordings-title" hidden>
         <h2 id="recordings-title">最近录音</h2>
@@ -158,7 +165,7 @@
           <label>纬度 <input id="sat-lat" type="number" min="-90" max="90" step="any" required></label>
           <label>经度 <input id="sat-lon" type="number" min="-180" max="180" step="any" required></label>
           <div class="buttons span-all">
-            <button type="submit">计算过境</button><button id="sat-from-gps" type="button" class="secondary" disabled>用手台定位</button>
+            <button type="submit">计算过境</button><button id="sat-phone" type="button" class="secondary">手机定位</button><button id="sat-from-gps" type="button" class="secondary" disabled>用手台定位</button>
             <button id="sat-track" type="button" class="secondary" disabled>跟踪接收频率</button>
           </div>
         </form>
@@ -171,6 +178,8 @@
             target="_blank" rel="noopener noreferrer">下载所选卫星的轨道数据</a>
         </details>
         <div id="sat-results" hidden>
+          <div class="section-head"><button type="button" id="sat-aim">手机指向</button><span id="sat-guide" class="hint"></span></div>
+          <div id="sat-reticle" hidden><i id="sat-dot" hidden></i></div>
           <div class="sat-reading"><canvas id="sat-sky" width="228" height="228" role="img" aria-label="卫星过境方向图"></canvas>
             <p id="sat-now" class="hint"></p></div>
           <div class="table-scroll"><table><thead><tr><th>进入</th><th>最高仰角</th><th>离开</th></tr></thead><tbody id="sat-passes"></tbody></table></div>

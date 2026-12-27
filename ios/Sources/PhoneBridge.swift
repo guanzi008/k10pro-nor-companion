@@ -9,6 +9,8 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     private let writeUUID = CBUUID(string: "FFF2")
     private let notifyUUID = CBUUID(string: "FFF3")
     private lazy var central = CBCentralManager(delegate: self, queue: .main)
+    private let sensors = NavigationSensors()
+    private var usb: USBLink?
     private var session: String?
     private var connectId: Int?
     private var pendingWrite: Int?
@@ -36,6 +38,8 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == "k10app",
               message.frameInfo.request.url?.host == "workbench",
               let request = message.body as? [String: Any], let action = request["action"] as? String else { return }
+        if action == "phone-fix" { sensors.locate(); return }
+        if action == "pointing" { sensors.point(request["enabled"] as? Bool == true); return }
         if action.hasPrefix("file-") { acceptMedia(action, request); return }
         if action == "orbit-fetch" { requestOrbit(request); return }
         guard let token = request["session"] as? String, !token.isEmpty, token.count <= 64 else { return }
@@ -45,9 +49,33 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         case "connect" where session == nil:
             session = token
             connectId = id
+            if request["transport"] as? String == "serial" {
+                let link = USBLink()
+                usb = link
+                link.start { [weak self] event in
+                    guard let self, self.session == token, self.usb === link else { return }
+                    switch event {
+                    case .ready:
+                        self.connectId = nil
+                        self.emit(["id": id])
+                    case .data(let bytes): self.emit(["data": bytes.base64EncodedString()])
+                    case .failed(let reason): self.fail(reason)
+                    }
+                }
+                return
+            }
             if central.state == .poweredOn { scan() }
             else if central.state != .unknown && central.state != .resetting { fail("请开启蓝牙并允许工作台访问") }
         case "write" where session == token && connectId == nil:
+            if let usb {
+                guard let value = request["data"] as? String, let chunk = Data(base64Encoded: value),
+                      (1...64).contains(chunk.count) else { fail("USB 分段长度错误"); return }
+                usb.write(chunk) { [weak self] ok in
+                    guard let self, self.session == token else { return }
+                    if ok { self.emit(["id": id]) } else { self.fail("USB 写入失败，已停止操作") }
+                }
+                return
+            }
             guard let value = request["data"] as? String, let data = Data(base64Encoded: value),
                   radio != nil, tx != nil, pendingWrite == nil, (12...199).contains(data.count) else {
                 emit(["id": id, "error": "蓝牙未连接或写入长度不符"])
@@ -116,22 +144,23 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         switch action {
         case "file-begin":
             guard let operation = request["operation"] as? String,
-                  operation == "save-media" || operation == "archive-wav",
+                  ["save-media","archive-wav","archive-png"].contains(operation),
                   let name = request["name"] as? String,
                   name.range(of: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$", options: .regularExpression) != nil,
-                  ["wav", "png", "csv"].contains((name as NSString).pathExtension),
+                  ["wav", "png", "csv", "bin"].contains((name as NSString).pathExtension),
                   let length = request["length"] as? Int, (1...10_000_000).contains(length) else {
                 failed("文件名称、类型或长度不符")
                 return
             }
-            let archive = operation == "archive-wav"
+            let archive = operation != "save-media"
+            let png = operation == "archive-png"
             let folder: URL
             if archive {
-                guard name.hasPrefix("K10-"), name.hasSuffix(".wav"),
+                guard name.hasPrefix("K10-"), name.hasSuffix(png ? ".png" : ".wav"),
                       let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
                     failed("录音文件名无效"); return
                 }
-                folder = docs.appendingPathComponent("录音", isDirectory: true)
+                folder = docs.appendingPathComponent(png ? "SSTV" : "录音", isDirectory: true)
             } else {
                 folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             }
@@ -152,8 +181,10 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 if file.archive {
-                    guard file.data.starts(with: "RIFF".utf8), file.data.dropFirst(8).starts(with: "WAVE".utf8) else {
-                        failed("录音格式无效"); return
+                    let picture = file.url.pathExtension == "png"
+                    let wav = file.data.starts(with: "RIFF".utf8) && file.data.dropFirst(8).starts(with: "WAVE".utf8)
+                    guard picture ? file.data.starts(with: [137,80,78,71,13,10,26,10]) : wav else {
+                        failed("媒体文件格式无效"); return
                     }
                     try file.data.write(to: file.url, options: .withoutOverwriting)
                     emitMedia(["fileId": id])
@@ -181,14 +212,23 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
                                 arguments: ["detail": detail], in: nil, in: .page) { _ in }
     }
 
+    private func signal(_ event: String, _ detail: [String:Any]) {
+        web?.callAsyncJavaScript("dispatchEvent(new CustomEvent(eventName, {detail}))",
+                                 arguments:["eventName":event, "detail":detail], in:nil, in:.page) { _ in }
+    }
+
     func observeBackground() {
+        sensors.output = { [weak self] event in self?.signal("k10-sensors", event) }
+        sensors.orientation = { [weak self] in self?.web?.window?.windowScene?.interfaceOrientation ?? .portrait }
         backgroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.sensors.point(false)
                 self?.web?.evaluateJavaScript("dispatchEvent(new Event('k10-background'))")
             }
     }
 
     func cancelOrbitRequest() {
+        sensors.point(false)
         orbitTask?.cancel()
         orbitTask = nil
         if let observer = backgroundObserver { NotificationCenter.default.removeObserver(observer) }
@@ -231,7 +271,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        guard session != nil else { return }
+        guard session != nil, usb == nil else { return }
         if central.state == .poweredOn, connectId != nil { scan() }
         else if central.state != .poweredOn && central.state != .unknown && central.state != .resetting { fail("蓝牙不可用") }
     }
@@ -325,7 +365,8 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         pendingWrite = nil
         unsent.removeAll()
         startedScan = false
-        central.stopScan()
+        if let usb { usb.close(); self.usb = nil }
+        else { central.stopScan() }
         if let radio { central.cancelPeripheralConnection(radio) }
         radio = nil
         tx = nil

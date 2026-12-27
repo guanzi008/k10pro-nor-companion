@@ -26,15 +26,64 @@ export function bindSatellitePanel(el, showStatus, radioPanel) {
     if (pos) {
       el('sat-now').textContent = `方位 ${pos.azimuth.toFixed(0)}° · 仰角 ${pos.elevation.toFixed(1)}° · ${formatMHz(pos.frequency)} MHz`;
     }
+    if (el('sat-aim')) aim(pos);
     const points = prediction.passes.find(pass => pass.set >= now)?.points;
     drawSky(el('sat-sky'), points ?? [], pos?.elevation >= 0 ? pos : null);
     return pos;
+  }
+
+  let heading, target, pointing = false;
+  function renderAim() {
+    const pin = el('sat-dot'), note = el('sat-guide');
+    pin.hidden = true;
+    if (!pointing) {note.textContent='将屏幕上沿指向卫星。';return;}
+    if (!target) {note.textContent='请先计算过境。';return;}
+    if (!heading) {note.textContent='等待手机方向…';return;}
+    const dx=(target.azimuth-heading.azimuth+540)%360-180;
+    const dy=target.elevation-heading.elevation;
+    const near=Math.abs(dx)<4 && Math.abs(dy)<4;
+    const move=(v,plus,minus)=>Math.abs(v)<4?'':(v>0?plus:minus)+Math.abs(v).toFixed(0)+'°';
+    const guide=near?'已对准': [move(dx,'右转','左转'),move(dy,'抬高','压低')].filter(Boolean).join(' · ');
+    note.textContent=(target.elevation < 0 ? '地平线下 · ' : '') + guide +
+      (heading.uncalibrated ? ' · 请校准指南针' : heading.trueNorth ? ' · 真北' : ' · 磁北');
+    pin.style.left=(50+Math.max(-43,Math.min(43,dx*.55)))+'%';
+    pin.style.top=(50-Math.max(-40,Math.min(40,dy)))+'%';
+    pin.dataset.aligned=String(near);
+    pin.hidden=false;
+  }
+  function aim(position) {target=position;renderAim();}
+  function switchAim(on) {
+    pointing=on; heading=null;
+    el('sat-aim').textContent=on?'关闭指向':'手机指向';
+    el('sat-reticle').hidden=!on;
+    renderAim();
+    MobileBluetooth.post({action:'pointing',enabled:on});
+  }
+  if (el('sat-aim')) {
+    el('sat-aim').onclick=()=>switchAim(!pointing);
+    el('sat-phone').onclick=()=>{
+      showStatus(note,'正在获取手机位置…');
+      MobileBluetooth.post({action:'phone-fix'});
+    };
+    globalThis.addEventListener('k10-sensors',({detail:d})=>{
+      if (d.motionError) {switchAim(false);el('sat-guide').textContent=d.motionError;}
+      if (d.locationError) showStatus(note,d.locationError,true);
+      if (Number.isFinite(d.lat) && Number.isFinite(d.lon)) {
+        el('sat-lat').value=d.lat.toFixed(6);
+        el('sat-lon').value=d.lon.toFixed(6);
+        height=d.alt; changeInputs();
+        showStatus(note,'已获取手机位置，精度约 '+Math.round(d.accuracy)+' 米。');
+      }
+      if (pointing && Number.isFinite(d.azimuth)) {heading=d;renderAim();}
+    });
+    globalThis.addEventListener('k10-background',()=>{ if(pointing) switchAim(false); });
   }
 
   function changeInputs() {
     calculation?.abort();
     if (tracking) void stopTracking(true);
     prediction = null;
+    if (el('sat-aim')) aim(null);
     el('sat-results').hidden = true;
     showStatus(note, '设置观测位置后计算过境。');
     updateButtons();

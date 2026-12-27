@@ -8,7 +8,7 @@ import { bindSatellitePanel } from './satellite-panel.mjs';
 const el = id => document.getElementById(id);
 const mode = el('report-mode');
 const passive = el('passive');
-const ble = el('ble'), disconnect = el('disconnect');
+const usb = el('usb'), ble = el('ble'), disconnect = el('disconnect');
 const radioStatus = el('radio-status'), reportStatus = el('report-status'), reports = el('reports');
 let active, opening, disconnecting = false;
 
@@ -23,7 +23,8 @@ const satellitePanel = bindSatellitePanel(el, showStatus, livePanel);
 
 function updateConnection() {
   ble.disabled = Boolean(active || opening || !MobileBluetooth.available);
-  ble.hidden = Boolean(active || opening);
+  usb.disabled = ble.disabled;
+  usb.hidden = ble.hidden = Boolean(active || opening);
   disconnect.textContent = opening ? '取消连接' : '断开连接';
   document.body.dataset.link = active && !opening ? 'on' : opening ? 'pending' : 'off';
   disconnect.hidden = !active && !opening;
@@ -88,18 +89,19 @@ function displayReport(report) {
   reportStatus.textContent = '正在接收手台上报';
 }
 
-async function connect() {
+async function connect(transportKind) {
+  const wired = transportKind === 'serial';
   if (active || opening || disconnecting) return;
   const operation = new AbortController();
   opening = operation;
   updateConnection();
   showStatus(radioStatus, '选择手台并连接…');
   try {
-    const options = { signal: operation.signal, timeoutMs: 12000 };
+    const options = { transport: transportKind, signal: operation.signal, timeoutMs: 12000 };
     const transport = await MobileBluetooth.request(options);
     if (opening !== operation) { await transport.close(); return; }
     const session = new RadioSession(transport, {
-      mode: mode.value,
+      mode: wired ? 'stock' : mode.value,
       onReport: report => { if (active === session) displayReport(report); },
       onAudio: (command, data) => { if (active === session) livePanel.onAudio(command, data); },
       onDisconnect: error => {
@@ -116,16 +118,16 @@ async function connect() {
       },
     });
     active = session;
-    if (passive.checked) {
+    if (!wired && passive.checked) {
       showStatus(radioStatus, '已连接蓝牙 · 仅接收上报');
     } else {
       const firmware = await session.identify();
       if (active !== session) return;
-      showStatus(radioStatus, `已连接 · ${firmware} · 蓝牙`);
+      showStatus(radioStatus, `已连接 · ${firmware} · ${wired ? 'USB' : '蓝牙'}`);
     }
     bindConnection(session);
     if (session.identity) livePanel.startPolling();
-    reportStatus.textContent = `等待 ${mode.selectedOptions[0].textContent} 数据`;
+    reportStatus.textContent = wired ? '等待手台 APRS 数据' : `等待 ${mode.selectedOptions[0].textContent} 数据`;
   } catch (error) {
     if (opening === operation) {
       clearConnection();
@@ -139,7 +141,8 @@ async function connect() {
   }
 }
 
-ble.addEventListener('click', connect);
+ble.addEventListener('click', () => connect('ble'));
+usb.addEventListener('click', () => connect('serial'));
 disconnect.addEventListener('click', async () => {
   if (disconnecting) return;
   disconnecting = true;
