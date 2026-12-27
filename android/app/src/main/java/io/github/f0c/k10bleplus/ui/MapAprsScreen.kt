@@ -71,6 +71,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import io.github.f0c.k10bleplus.R
 import io.github.f0c.k10bleplus.aprs.AprsIsState
 import io.github.f0c.k10bleplus.protocol.AprsDirection
+import io.github.f0c.k10bleplus.protocol.mapStations
 import io.github.f0c.k10bleplus.protocol.AprsPacket
 import io.github.f0c.k10bleplus.protocol.AprsPacketType
 import io.github.f0c.k10bleplus.store.RadioViewModel
@@ -92,7 +93,7 @@ import java.util.Locale
 fun MapAprsScreen(vm: RadioViewModel, target:Int, focusPass:SatellitePass?, choose:(Int)->Unit, pass:(SatellitePass)->Unit) {
     val bleState by vm.ble.state.collectAsState()
     var subTab by remember { mutableIntStateOf(0) }
-    val compact=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<480
+    val compact=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<640 && subTab==0
     val subTabs = listOf(
         stringResource(R.string.aprs_sub_map),
         stringResource(R.string.aprs_sub_monitor),
@@ -164,7 +165,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
     val isState by vm.aprsIs.state.collectAsState()
     val bleState by vm.ble.state.collectAsState()
 
-    var selectedStation by remember { mutableStateOf<AprsPacket?>(null) }
+    var selectedStation by remember { mutableStateOf<String?>(null) }
     var mapViewRef by remember { mutableStateOf<MapView?>(null) }
 
     val site by vm.satelliteObserver.collectAsState()
@@ -174,7 +175,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
     var now by remember {mutableStateOf(System.currentTimeMillis())}
     val selected=catalog.firstOrNull{it.noradId==target}
     LaunchedEffect(target){
-        while(target>0){now=System.currentTimeMillis();delay(5000)}
+        while(true){now=System.currentTimeMillis();delay(if(target>0) 5000L else 15000L)}
     }
     val current=selected?.takeIf {SatelliteEngine.isCurrent(it,now)}
     val sub=current?.let{SatelliteEngine.subpoint(it,now)}
@@ -186,7 +187,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
     val crossing=remember(current,next){
         if(current!=null && next!=null)SatelliteEngine.groundTrack(current,next.aosMs,next.losMs) else emptyList()
     }
-    LaunchedEffect(mapViewRef,target,sub!=null) {
+    LaunchedEffect(mapViewRef,target,sub!=null,site!=null && target==0) {
         mapViewRef?.controller?.let{controller->
             if(sub!=null){
                 controller.setZoom(2.5)
@@ -197,14 +198,8 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
             }
         }
     }
-    val cutoff = System.currentTimeMillis() - maxAgeMin * 60_000L
-    val merged = remember(isStations, packets, maxAgeMin) {
-        val map = LinkedHashMap<String, AprsPacket>()
-        isStations.values.filter { it.timestampMs >= cutoff && it.latitude != null && it.longitude != null }
-            .forEach { map[it.mapDisplayName] = it }
-        packets.filter { it.direction == AprsDirection.RX && it.timestampMs >= cutoff && it.latitude != null && it.longitude != null }
-            .forEach { map[it.mapDisplayName] = it }
-        map.values.toList()
+    val merged = remember(isStations, packets, maxAgeMin, now) {
+        mapStations(isStations.values, packets, now - maxAgeMin * 60_000L)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -218,7 +213,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
         }
         if(selected!=null)Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
-                Text(if(sub!=null)String.format(Locale.US,"%s · %.0f km",selected.shortName,sub.heightKm)
+                Text(if(sub!=null)String.format(Locale.US,"%s · %.0f km",if(selected.noradId==48274)"天宫" else selected.shortName,sub.heightKm)
                     else if(updating)"正在更新轨道…" else "轨道数据缺失或过期",fontWeight=FontWeight.SemiBold)
                 Text(when{
                     sub==null -> "更新轨道后显示卫星位置"
@@ -275,7 +270,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
                         snippet = pkt.mapText
                         setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
                         setOnMarkerClickListener { _, _ ->
-                            selectedStation = pkt
+                            selectedStation = pkt.mapDisplayName
                             true
                         }
                     }
@@ -297,7 +292,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            selectedStation?.let { st ->
+            merged.firstOrNull { it.mapDisplayName == selectedStation }?.let { st ->
                 Surface(shape = RoundedCornerShape(14.dp), tonalElevation = 6.dp) {
                     Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

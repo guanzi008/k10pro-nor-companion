@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import io.github.f0c.k10bleplus.BuildConfig
 import io.github.f0c.k10bleplus.ble.BleConnectionState
 import io.github.f0c.k10bleplus.sat.SatellitePass
+import io.github.f0c.k10bleplus.sat.SatelliteTracker
 import io.github.f0c.k10bleplus.store.RadioViewModel
 
 internal val Ink=Color(0xffdfe6ef)
@@ -57,8 +58,11 @@ private fun Connections(vm:RadioViewModel,ui:InstallerUi,tab:String,compact:Bool
     val mode=if(installing || state.isUsb)"有线 USB" else "蓝牙"
     val enabled=!ui.busy && !busy
     LaunchedEffect(state,ui.linked,maintenance) {
-        if(maintenance || ui.linked)usb=true
-        else if(state.isConnected)usb=state.isUsb
+        when {
+            maintenance || ui.linked -> usb=true
+            state.isConnected -> usb=state.isUsb
+            !state.isUsb && state !is BleConnectionState.Error -> usb=false
+        }
     }
     val title: @Composable ()->Unit={
         Row(verticalAlignment=Alignment.CenterVertically) {
@@ -166,7 +170,9 @@ fun MainScreen(vm:RadioViewModel) {
     val sheet by vm.showBleSheet.collectAsState()
     val config=LocalConfiguration.current
     val compact=config.screenHeightDp<480
-    val radar=tab=="pass" && selectedPass!=null && compact
+    val shortScreen=config.screenHeightDp < 640
+    val radar=tab=="pass" && selectedPass!=null && shortScreen
+    val mapFocus=tab=="map" && (shortScreen || mapTarget != 0 && config.screenHeightDp < 720)
     val installer=tab in installTabs
     val link by vm.ble.state.collectAsState()
     LaunchedEffect(tab,ui.ready) {
@@ -188,7 +194,7 @@ fun MainScreen(vm:RadioViewModel) {
             if(handoff)vm.ble.connectUsb()
         }
         if(next!="pass" || tab=="pass")selectedPass=null
-        if(tab=="pass" && next!="pass" && vm.tracker.capture.value==null && vm.tracker.tracking.value)
+        if(tab=="pass" && vm.tracker.capture.value?.phase != SatelliteTracker.CapturePhase.ACTIVE)
             vm.tracker.setTracking(false)
         if(next=="mirror")page="mirror"
         if(next!="map"){mapTarget=0;mapPass=null}
@@ -204,7 +210,7 @@ fun MainScreen(vm:RadioViewModel) {
     }
     Column(Modifier.fillMaxSize().background(Color(0xff0e1116)).safeDrawingPadding().imePadding()){
         if(!radar){
-            if(!compact || tab!="map" && tab!="pass" && tab!="mirror")Connections(vm,ui,tab,compact)
+            if(!mapFocus && (!compact || tab!="map" && tab!="pass" && tab!="mirror"))Connections(vm,ui,tab,compact)
             HorizontalDivider(color=Outline)
             Row(Modifier.fillMaxWidth().background(Nav)){
                 mainTabs.forEach { (key,title)->
@@ -239,7 +245,7 @@ fun MainScreen(vm:RadioViewModel) {
             }
         }
         }
-        if(!radar && !compact)LogDrawer(vm,expanded){expanded=!expanded}
+        if(!radar && !compact && !mapFocus)LogDrawer(vm,expanded){expanded=!expanded}
     }
     if(sheet)BleConnectSheet(vm){vm.ble.stopScan();vm.setShowBleSheet(false)}
 }

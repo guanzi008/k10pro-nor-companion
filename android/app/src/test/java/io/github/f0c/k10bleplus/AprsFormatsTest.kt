@@ -2,6 +2,7 @@ package io.github.f0c.k10bleplus
 
 import io.github.f0c.k10bleplus.aprs.AprsIsClient
 import io.github.f0c.k10bleplus.protocol.AprsDirection
+import io.github.f0c.k10bleplus.protocol.mapStations
 import io.github.f0c.k10bleplus.protocol.AprsPacket
 import io.github.f0c.k10bleplus.protocol.AprsPacketType
 import io.github.f0c.k10bleplus.protocol.Ax25Aprs
@@ -14,6 +15,21 @@ import kotlin.random.Random
 
 /** The examples of APRS 1.0.1 and what is common on the air, as AX.25 frames like the radio sends them. */
 class AprsFormatsTest {
+    @Test fun mapKeepsLatestPositionEvenWithNewestFirstHistory() {
+        val rx = AprsPacket(timestampMs=50, direction=AprsDirection.RX, source="TEST-1",
+            destination="APRS", path="", info="", type=AprsPacketType.POSITION, latitude=35.0, longitude=117.0)
+        val old = rx.copy(timestampMs=20, latitude=33.0)
+        val net = rx.copy(direction=AprsDirection.NET, timestampMs=40, latitude=34.0)
+        val obj = rx.copy(objectName="BEACON")
+        val packets = listOf(rx.copy(latitude=null, timestampMs=65), rx, old, obj, rx.copy(direction=AprsDirection.TX, timestampMs=70))
+        assertEquals(listOf(rx, obj), mapStations(listOf(net), packets, 10))
+        assertEquals(listOf(rx, obj), mapStations(listOf(net), packets.reversed(), 10))
+        val latest = net.copy(timestampMs=60)
+        assertEquals(listOf(latest, obj), mapStations(listOf(latest), packets, 50))
+        assertEquals(listOf(rx, obj), mapStations(listOf(net.copy(timestampMs=50)), packets, 50))
+        assertEquals(emptyList<AprsPacket>(), mapStations(listOf(latest), packets, 61))
+    }
+
     private fun rf(info: ByteArray, dst: String = "APRS", path: String = "WIDE1-1"): AprsPacket =
         Ax25Aprs.decodeAX25(Ax25Aprs.encodeAX25("N0CALL-9", dst, path, "") + info, AprsDirection.RX)!!
 

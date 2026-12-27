@@ -66,6 +66,22 @@ data class AprsPacket(
         get() = if (path.isEmpty()) "$source>$destination:$info" else "$source>$destination,$path:$info"
 }
 
+/** RF history is newest first. Keep the freshest fix across both sources regardless of order. */
+internal fun mapStations(network: Collection<AprsPacket>, radio: List<AprsPacket>, cutoff: Long): List<AprsPacket> {
+    val fixes = LinkedHashMap<String, AprsPacket>()
+    fun accept(pkt: AprsPacket) {
+        if (pkt.timestampMs < cutoff || pkt.latitude == null || pkt.longitude == null) return
+        val existing = fixes[pkt.mapDisplayName]
+        if (existing == null || pkt.timestampMs > existing.timestampMs ||
+            (pkt.timestampMs == existing.timestampMs && existing.direction != AprsDirection.RX && pkt.direction == AprsDirection.RX)) {
+            fixes[pkt.mapDisplayName] = pkt
+        }
+    }
+    network.forEach(::accept)
+    radio.forEach { if (it.direction == AprsDirection.RX) accept(it) }
+    return fixes.values.toList()
+}
+
 object Ax25Aprs {
     const val DEFAULT_DEST = "APK10A"
 
