@@ -281,6 +281,9 @@ for line in sys.stdin:
     elif item == "phone-muted":
         assert board.get(STATE+1) and board.get(STATE+26) and not board.gpio.registers["A"][20] & 64
         reply = drain()
+    elif item == "phone-stopped":
+        assert not board.get(STATE+1) and not board.get(STATE+26), "phone audio still active"
+        reply = drain()
     elif item == "audio-next":
         reply = audio_frame()
     elif item == "audio-close":

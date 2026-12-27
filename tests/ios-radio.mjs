@@ -69,6 +69,11 @@ try {
         }
         assert.equal(message.session,session);
         if (action.startsWith('mic-')) mic.push(action);
+        if (action==='mic-start') {
+          // Keep polling LCD pages while the OS prepares the recording route.
+          await new Promise(resolve=>setTimeout(resolve,420));
+          assert.deepEqual(mic,['mic-authorize','mic-start']);
+        }
         if (action === 'write') {
           const b = Buffer.from(data,'base64');
           writes.push(b);

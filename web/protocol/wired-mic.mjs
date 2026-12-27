@@ -10,7 +10,7 @@ export function bindWiredMic(input, note, listen, panel) {
   const describe = message => { if (!disposed) note.textContent=message || '需接手台音频适配线'; };
   const refresh = () => {
     if(disposed)return;
-    input.disabled=!supported || listen.checked || preparing || panel.held || panel.pendingUp;
+    input.disabled=!supported || listen.checked || preparing || !!panel.startVoice || panel.held || panel.pendingUp;
     const blocked = String(input.checked || preparing);
     if (listen.dataset.wired !== blocked) {
       listen.dataset.wired=blocked;

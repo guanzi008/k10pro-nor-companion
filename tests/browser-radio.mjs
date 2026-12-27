@@ -26,7 +26,7 @@ const server = createServer(async (req, res) => {
     let body = await readFile(path);
     if (flags.includes('--cached-entry') && pathname === '/') {
       body = body.toString().replaceAll((await readFile(resolve(root, 'version.txt'), 'utf8')).trim(),
-        '0000000000000000');
+        '0000000000000000').replace(/<label class="listen"[^>]*>[\s\S]*?<\/label>/g,'');
     }
     if (flags.includes('--slow-start') && pathname.endsWith('/app.mjs'))
       await new Promise(resolve => setTimeout(resolve, 900));
@@ -420,11 +420,20 @@ try {
   await fixture.send('wait-key');
   await waitForImage(list);
   await page.waitForTimeout(300);
-  clock = setInterval(() => void fixture.send('ticks 2'), 24);
+  if (flags.includes('--listen')) {
+    await page.check('#phone-audio');
+    await page.waitForFunction(()=>document.querySelector('#audio-note').textContent.includes('等待信号'));
+    await fixture.send('audio-open');
+    await fixture.send('phone-muted');
+  }
+  clock = setInterval(() => void fixture.send('ticks 2'), flags.includes('--listen') ? 110 : 24);
   await hold();
   await page.evaluate(() => document.querySelector('#tab-sim').click());
-  await fixture.send('ptt-expired');
   await page.mouse.up();
+  await page.waitForFunction(()=>!document.querySelector('#usb').disabled);
+  clearInterval(clock);
+  await fixture.send('ptt-released');
+  if (flags.includes('--listen')) await fixture.send('phone-stopped');
   await page.waitForFunction(() => document.getElementById('sim-status').textContent.includes('仿真运行中'));
   assert.ok(await key(18).isEnabled());
   assert.ok(writes > 15);

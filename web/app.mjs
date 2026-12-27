@@ -19,6 +19,25 @@ function showStatus(element, text, error = false) {
   element.textContent = text;
   element.dataset.error = String(error);
 }
+// Pages can load the latest module from a cached, pre-mirror index.html.
+// Add just the missing controls without a reload or an extra permission prompt.
+for (const [id, inputId, caption, noteId] of [
+  ['listen', 'phone-audio', '手机收听', 'audio-note'],
+  ['wired', 'wired-mic', '手机麦克风', 'wired-note'],
+]) {
+  if (el(inputId)) continue;
+  const label = document.createElement('label'), input = document.createElement('input');
+  const note = document.createElement('span');
+  label.id = id;
+  label.className = 'listen';
+  label.hidden = input.disabled = true;
+  input.type = 'checkbox';
+  input.id = inputId;
+  note.id = noteId;
+  note.setAttribute('role', 'status');
+  label.append(input, caption, note);
+  document.querySelector('.radio-panel').before(label);
+}
 const monitor = bindMirrorAudio(el('phone-audio'),el('audio-note'));
 const panel = attachSimulator(el, showStatus);
 const status = (text, error = false) => showStatus(el('sim-status'), text, error);
@@ -26,7 +45,7 @@ const status = (text, error = false) => showStatus(el('sim-status'), text, error
 function select(mode) {
   for (const button of [usb, ble, simulation]) {
     button.setAttribute('aria-pressed', String(mode === button.id));
-    button.disabled = (button !== simulation && active !== null) || (button === usb && releasing !== null);
+    button.disabled = button !== simulation && (active !== null || releasing !== null);
   }
   disconnect.hidden = active === null;
   el('options').hidden = mode !== simulation.id;
@@ -40,29 +59,33 @@ function stop(message, error = false) {
   const previous = active;
   active = null;
   el('wired').hidden = el('listen').hidden = true;
-  void monitor.stop();
-  previous?.controller.abort();
-  previous?.handset?.close();
-  previous?.session?.close();
-  if (previous?.serial) {
+  if (previous) {
     const finalMessage = message;
-    const closing = releasing = previous.serial.close();
+    const closing = releasing = (async()=>{
+      if (previous.handset) {
+        await previous.handset.shutdown();
+        await monitor.stop();
+      }
+      previous.controller.abort();
+      previous.session?.close();
+      return previous.serial ? previous.serial.close() : true;
+    })();
     closing.then(released => {
       if (releasing !== closing) return;
       releasing = null;
-      usb.disabled = active !== null;
+      usb.disabled = ble.disabled = active !== null;
       if (!active && !panel.simulating() && !error) {
         status(released ? finalMessage : '串口仍在释放，请关闭占用串口的页面或重新插拔 USB。', !released);
       }
     });
-    if (!error) message = '正在释放 USB 串口…';
+    if (!error) message = previous.serial ? '正在释放 USB 串口…' : '正在断开…';
   }
   panel.halt(message, error);
   select(null);
 }
 
 async function connect(mode) {
-  if (active) return;
+  if (active || releasing) return;
   const wireless = mode === 'ble';
   if (!wireless && !serial && !webUsb) {
     status(/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)

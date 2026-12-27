@@ -65,12 +65,9 @@ export function bindHandset(el, status, live) {
     if(!panel)return;
     const old=panel;
     release();
-    old.ptt(false);old.queue.length=0;
     const owner=session;
     leaving=(async()=>{
-      // Keep the session open while a pending PTT release is acknowledged.
-      for(let n=0;n<20 && !owner.closed && old.pendingUp;n++)await new Promise(r=>setTimeout(r,40));
-      old.stopPanel();
+      await old.shutdown();
       if(panel===old)panel=null;
       await monitor.stop();
       owner.panelActive=false;

@@ -36,6 +36,7 @@ export class Handset {
   }
 
   ptt(down) {
+    if (down && this.retiring) return;
     if (!down) {
       this.startVoice=null;
       this.mic?.stop();
@@ -43,16 +44,18 @@ export class Handset {
     if (down && this.mic?.enabled) {
       if (!this.ready || this.closed || !this.canTalk || this.startVoice || this.held || this.pendingUp) return;
       const attempt=this.startVoice={};
+      this.mic.refresh();
       this.status('正在打开手机麦克风…');
       this.mic.start().then(()=>{
         if(this.startVoice!==attempt || this.closed)return;
         this.startVoice=null;
         this.setPtt(true);
-        if(!this.held)this.mic?.stop();
+        if(!this.held){this.mic?.stop();this.mic?.refresh();}
       }).catch(error=>{
         if(this.startVoice!==attempt)return;
         this.startVoice=null;
         this.mic?.stop();
+        this.mic?.refresh();
         this.status(error.message || '无法打开麦克风',true);
       });
       return;
@@ -96,7 +99,7 @@ export class Handset {
 
   press(bit, held) {
     const key = keys[bit];
-    if (!this.ready || this.closed || this.held || this.pendingUp || key == null) return;
+    if (!this.ready || this.closed || this.retiring || this.startVoice || this.held || this.pendingUp || key == null) return;
     if (this.queue.length >= 12) {
       this.status('按键较快，请等手台处理完再按。', true);
       return;
@@ -256,7 +259,8 @@ export class Handset {
       }
       const table = await this.readDirectory(stroke);
       this.session.mirrorTalking = this.held || this.pendingUp;
-      if (!this.held) this.mic?.stop();
+      // Screen reads continue during permission prompts and audio route setup.
+      if (!this.held && !this.startVoice) this.mic?.stop();
       if (this.held && this.talking) this.mic?.gate();
       this.mic?.refresh();
       if (!table) continue;
@@ -292,8 +296,14 @@ export class Handset {
     this.queue.length = 0;
   }
 
-  close() {
+  async shutdown() {
+    this.retiring = true;
+    this.queue.length = 0;
+    this.ptt(false);
+    // Let the panel loop send UP before closing its transport. A missing
+    // acknowledgement must not delay disconnect indefinitely.
+    for (let n=0; n<20 && !this.session.closed && this.pendingUp; n++)
+      await new Promise(resolve=>setTimeout(resolve,40));
     this.stopPanel();
-    this.session.close();
   }
 }
