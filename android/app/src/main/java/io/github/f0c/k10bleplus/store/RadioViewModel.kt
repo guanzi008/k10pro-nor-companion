@@ -1202,7 +1202,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The orbits drift by the day: elements older than one are fetched again. */
     private fun refreshTlesIfOld() {
-        if (System.currentTimeMillis() - tlePrefs.getLong("fetched_at", 0L) > 24 * 3_600_000L) refreshSatelliteTles()
+        if (System.currentTimeMillis() - tlePrefs.getLong("fetched_at", 0L) > 24 * 3_600_000L ||
+            _satellites.value.any { it.orbitOnly && it.tle1.isBlank() }) refreshSatelliteTles()
     }
 
     fun refreshSatelliteTles() {

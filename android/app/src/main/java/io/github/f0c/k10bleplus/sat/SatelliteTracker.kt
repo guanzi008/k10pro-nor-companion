@@ -131,6 +131,7 @@ class SatelliteTracker(
 
     fun setTracking(on: Boolean) {
         if (_capture.value?.phase == CapturePhase.ACTIVE) return
+        if(on && target?.orbitOnly==true)return
         _tracking.value = on
         lastTuneRxHz = 0L
         lastTuneAtMs = 0L
@@ -140,6 +141,7 @@ class SatelliteTracker(
     fun tune(quiet: Boolean = false) {
         if (!isConnected() || isBusy()) return
         val sat = target ?: return
+        if (sat.orbitOnly) return
         if (!SatelliteEngine.isCurrent(sat,System.currentTimeMillis())) return
         val (lat, lon, height) = getObserver() ?: return
         val la = SatelliteEngine.lookAngle(sat, System.currentTimeMillis(), lat, lon, height / 1000) ?: return
@@ -156,7 +158,7 @@ class SatelliteTracker(
      * Arm audio recording for the next pass, enabling SSTV for a satellite that uses it.
      */
     fun arm(pass: SatellitePass, sat: AmateurSatellite = pass.satellite) {
-        if (pass.losMs <= System.currentTimeMillis()) return
+        if (sat.orbitOnly || pass.losMs <= System.currentTimeMillis()) return
         if (_capture.value == null) {
             beforePrefs = getAudioPrefs()
         }
@@ -220,6 +222,7 @@ class SatelliteTracker(
         }
         if (!_tracking.value || !isConnected() || isBusy() || now - lastTuneAtMs < 2000L) return
         val sat = target ?: return
+        if (sat.orbitOnly) return
         val site = getObserver()
         if (site == null || !SatelliteEngine.isCurrent(sat,now)) {
             lastTuneRxHz = 0L

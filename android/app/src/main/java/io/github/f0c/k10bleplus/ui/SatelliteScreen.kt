@@ -102,7 +102,8 @@ import kotlin.math.max
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SatelliteScreen(vm: RadioViewModel, selectedPass: SatellitePass?, select: (SatellitePass?) -> Unit) {
+fun SatelliteScreen(vm: RadioViewModel, selectedPass: SatellitePass?, map:(Int)->Unit, select: (SatellitePass?) -> Unit) {
+    var filter by remember { mutableStateOf(0) }
     var showFilterDialog by remember { mutableStateOf(false) }
 
     val passes by vm.upcomingPasses.collectAsState()
@@ -127,7 +128,7 @@ fun SatelliteScreen(vm: RadioViewModel, selectedPass: SatellitePass?, select: (S
         val pass = passes.firstOrNull { it.satellite.noradId == previous.satellite.noradId &&
             kotlin.math.abs(it.tcaMs - previous.tcaMs) < 900_000 } ?: previous
         if (site != null) {
-            SatellitePassDetailScreen(vm,pass,site) { select(null) }
+            SatellitePassDetailScreen(vm,pass,site,map) { select(null) }
             return
         }
     }
@@ -173,6 +174,15 @@ fun SatelliteScreen(vm: RadioViewModel, selectedPass: SatellitePass?, select: (S
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),
+                horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                listOf(0 to "全部",48274 to "中国空间站",25544 to "ISS",-1 to "业余卫星",-2 to "轨道观测").forEach { (id,title)->
+                    FilterChip(selected=filter==id,onClick={filter=id},label={Text(title)})
+                }
+            }
+            if(filter>0 && LocalConfiguration.current.screenHeightDp>=480)TextButton(onClick={map(filter)},modifier=Modifier.padding(horizontal=5.dp)){
+                Text(if(filter==48274)"在地图查看天宫轨迹" else "在地图查看 ISS 轨迹")
+            }
             if (site == null) {
                 RequireLocation(vm)
                 return@Column
@@ -237,13 +247,19 @@ fun SatelliteScreen(vm: RadioViewModel, selectedPass: SatellitePass?, select: (S
                 )
             }
 
-            val visible = passes.filter { it.losMs > nowMs }
+            val visible = passes.filter { it.losMs > nowMs && when(filter){
+                0->true
+                -1->!it.satellite.orbitOnly
+                -2->it.satellite.orbitOnly
+                else->it.satellite.noradId==filter
+            } }
+            LaunchedEffect(filter){listState.scrollToItem(0)}
             if (visible.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(Modifier.padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                         Text(stringResource(when {
                             tleUpdating -> R.string.point_loading
-                            satellites.none { SatelliteEngine.isCurrent(it,nowMs) } -> R.string.point_stale
+                            satellites.none { (filter<=0 || it.noradId==filter) && SatelliteEngine.isCurrent(it,nowMs) } -> R.string.point_stale
                             else -> R.string.sat_no_passes
                         }), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(enabled=!tleUpdating,onClick=vm::refreshSatelliteTles) {
@@ -274,7 +290,7 @@ fun SatelliteScreen(vm: RadioViewModel, selectedPass: SatellitePass?, select: (S
                     }
                     items(visible.take(60), key = { it.id }) { pass ->
                         val modes = satellites.filter { it.noradId == pass.satellite.noradId }
-                            .map { if (it.isSstv) "SSTV" else if (it.mode.contains("APRS", true)) "APRS" else "FM" }
+                            .map { if(it.orbitOnly)"轨道观测" else if (it.isSstv) "SSTV" else if (it.mode.contains("APRS", true)) "APRS" else "FM" }
                             .distinct().joinToString(" · ")
                         val q = qualityMap[pass.id]
                         val amsatState = remember(amsatAll, pass.satellite.noradId) {
@@ -410,7 +426,7 @@ fun SatelliteScreen(vm: RadioViewModel, selectedPass: SatellitePass?, select: (S
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, site: Observer, onBack: () -> Unit) {
+private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, site: Observer, map:(Int)->Unit, onBack: () -> Unit) {
     val satellites by vm.satellites.collectAsState()
     val liveReady by vm.liveReady.collectAsState()
     val tracking by vm.tracker.tracking.collectAsState()
@@ -461,6 +477,7 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
             TopAppBar(
                 windowInsets = WindowInsets(0,0,0,0),
                 modifier=if(wide) Modifier.height(48.dp) else Modifier,
+                actions = { TextButton(onClick={map(pass.satellite.noradId)}){Text("地图")} },
                 title = { Text(pass.satellite.satelliteName, maxLines=1,overflow=TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick=leave) {
@@ -503,6 +520,11 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                         }
                     }
                 }
+            }
+            if(selectedSat.orbitOnly) {
+                Text("轨道观测目标 · 可查看过境时间、方位和仰角",color=Muted)
+                Button(onClick={map(selectedSat.noradId)}) {Text("查看地面轨迹")}
+                return@Column
             }
             if (channelsForSat.size > 1) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(8.dp)) {

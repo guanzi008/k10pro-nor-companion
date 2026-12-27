@@ -1,6 +1,15 @@
 package io.github.f0c.k10bleplus.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.FilterChip
+import io.github.f0c.k10bleplus.sat.SatellitePass
+import io.github.f0c.k10bleplus.sat.SatelliteEngine
+import org.osmdroid.views.overlay.Polyline
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,9 +89,10 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapAprsScreen(vm: RadioViewModel) {
+fun MapAprsScreen(vm: RadioViewModel, target:Int, focusPass:SatellitePass?, choose:(Int)->Unit, pass:(SatellitePass)->Unit) {
     val bleState by vm.ble.state.collectAsState()
     var subTab by remember { mutableIntStateOf(0) }
+    val compact=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<480
     val subTabs = listOf(
         stringResource(R.string.aprs_sub_map),
         stringResource(R.string.aprs_sub_monitor),
@@ -93,7 +103,7 @@ fun MapAprsScreen(vm: RadioViewModel) {
     val isBusy by vm.isBusy.collectAsState()
     Scaffold(
         topBar = {
-            TopAppBar(
+            if(!compact)TopAppBar(
                 title = { Text("APRS", fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
                     Row(
@@ -106,7 +116,7 @@ fun MapAprsScreen(vm: RadioViewModel) {
                     ) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(if (bleState.isConnected) K10Green else Color.Gray))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (bleState.isConnected) stringResource(R.string.ble_short_on) else "BLE", style = MaterialTheme.typography.labelMedium)
+                        Text(if(bleState.isUsb)"USB" else if (bleState.isConnected) stringResource(R.string.ble_short_on) else "蓝牙", style = MaterialTheme.typography.labelMedium)
                     }
                 },
                 actions = {
@@ -135,7 +145,7 @@ fun MapAprsScreen(vm: RadioViewModel) {
             }
 
             when (subTab) {
-                0 -> AprsMapBody(vm)
+                0 -> AprsMapBody(vm,target,focusPass,choose,pass)
                 1 -> AprsMonitorBody(vm)
                 2 -> AprsMessagesBody(vm)
                 3 -> AprsTncBody(vm)
@@ -145,7 +155,7 @@ fun MapAprsScreen(vm: RadioViewModel) {
 }
 
 @Composable
-private fun AprsMapBody(vm: RadioViewModel) {
+private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,choose:(Int)->Unit,pass:(SatellitePass)->Unit) {
     val packets by vm.packets.collectAsState()
     val isStations by vm.isStations.collectAsState()
     val maxAgeMin by vm.mapMaxAgeMinutes.collectAsState()
@@ -157,6 +167,36 @@ private fun AprsMapBody(vm: RadioViewModel) {
     var selectedStation by remember { mutableStateOf<AprsPacket?>(null) }
     var mapViewRef by remember { mutableStateOf<MapView?>(null) }
 
+    val site by vm.satelliteObserver.collectAsState()
+    val catalog by vm.satellites.collectAsState()
+    val passes by vm.upcomingPasses.collectAsState()
+    val updating by vm.tleUpdating.collectAsState()
+    var now by remember {mutableStateOf(System.currentTimeMillis())}
+    val selected=catalog.firstOrNull{it.noradId==target}
+    LaunchedEffect(target){
+        while(target>0){now=System.currentTimeMillis();delay(5000)}
+    }
+    val current=selected?.takeIf {SatelliteEngine.isCurrent(it,now)}
+    val sub=current?.let{SatelliteEngine.subpoint(it,now)}
+    val next=focusPass?.takeIf {it.satellite.noradId==target && it.losMs>now}
+        ?: passes.firstOrNull{it.satellite.noradId==target && it.losMs>now}
+    val track=remember(current,now/60000){
+        current?.let{SatelliteEngine.groundTrack(it,now-900000,now+4500000)}.orEmpty()
+    }
+    val crossing=remember(current,next){
+        if(current!=null && next!=null)SatelliteEngine.groundTrack(current,next.aosMs,next.losMs) else emptyList()
+    }
+    LaunchedEffect(mapViewRef,target,sub!=null) {
+        mapViewRef?.controller?.let{controller->
+            if(sub!=null){
+                controller.setZoom(2.5)
+                controller.setCenter(GeoPoint(sub.lat,sub.lon))
+            }else if(target==0){
+                controller.setZoom(11.0)
+                controller.setCenter(GeoPoint(site?.lat?:phoneLat,site?.lon?:phoneLon))
+            }
+        }
+    }
     val cutoff = System.currentTimeMillis() - maxAgeMin * 60_000L
     val merged = remember(isStations, packets, maxAgeMin) {
         val map = LinkedHashMap<String, AprsPacket>()
@@ -167,11 +207,38 @@ private fun AprsMapBody(vm: RadioViewModel) {
         map.values.toList()
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=10.dp),
+            horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected=target==0,onClick={choose(0)},label={Text("仅台站")})
+            catalog.distinctBy{it.noradId}.sortedBy {if(it.noradId==48274)0 else 1}.forEach { sat ->
+                FilterChip(selected=sat.noradId==target,onClick={choose(sat.noradId)},
+                    label={Text(if(sat.noradId==48274)"中国空间站" else sat.shortName)})
+            }
+        }
+        if(selected!=null)Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text(if(sub!=null)String.format(Locale.US,"%s · %.0f km",selected.shortName,sub.heightKm)
+                    else if(updating)"正在更新轨道…" else "轨道数据缺失或过期",fontWeight=FontWeight.SemiBold)
+                Text(when{
+                    sub==null -> "更新轨道后显示卫星位置"
+                    site==null -> "蓝线为轨迹，定位后可计算过境"
+                    next==null -> "当前筛选范围内无过境"
+                    else -> "橙线 · "+SimpleDateFormat("MM-dd HH:mm",Locale.US).format(Date(next.aosMs))+" 过境"
+                },color=Muted,style=MaterialTheme.typography.labelMedium)
+            }
+            if(next!=null && sub!=null && site!=null)TextButton(onClick={pass(next)}){Text("过境指向")}
+            else if(sub==null)TextButton(onClick=vm::refreshSatelliteTles,enabled=!updating){Text("更新轨道")}
+            else TextButton(onClick={mapViewRef?.controller?.animateTo(GeoPoint(sub.lat,sub.lon))}){Text("移到卫星")}
+        }
+    Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 MapView(ctx).apply {
+                    // The view can temporarily detach during Compose remeasurement.
+                    // Only AndroidView.onRelease owns final disposal.
+                    setDestroyMode(false)
                     setTileSource(TileSourceFactory.MAPNIK)
                     setMultiTouchControls(true)
                     controller.setZoom(11.0)
@@ -179,8 +246,26 @@ private fun AprsMapBody(vm: RadioViewModel) {
                     mapViewRef = this
                 }
             },
+            onRelease = { it.onDetach() },
             update = { map ->
                 map.overlays.clear()
+                for((segments,ink) in listOf(track to 0xff2168d0.toInt(),crossing to 0xffff772a.toInt())){
+                    segments.filter { it.size>=2 }.forEach { segment->
+                        map.overlays.add(Polyline(map).apply {
+                            setPoints(segment.map{GeoPoint(it.lat,it.lon)})
+                            outlinePaint.color=ink
+                            outlinePaint.strokeWidth=if(segments===crossing)9f else 5f
+                        })
+                    }
+                }
+                site?.let { observer->
+                    map.overlays.add(Marker(map).apply {
+                        position=GeoPoint(observer.lat,observer.lon)
+                        title=if(observer.radio)"手台位置" else "手机位置"
+                        setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_BOTTOM)
+                        setTextIcon(if(observer.radio)"手台" else "本机")
+                    })
+                }
                 merged.forEach { pkt ->
                     val lat = pkt.latitude ?: return@forEach
                     val lon = pkt.longitude ?: return@forEach
@@ -195,6 +280,14 @@ private fun AprsMapBody(vm: RadioViewModel) {
                         }
                     }
                     map.overlays.add(marker)
+                }
+                if(sub!=null){
+                    map.overlays.add(Marker(map).apply{
+                        position=GeoPoint(sub.lat,sub.lon)
+                        title=selected.satelliteName
+                        setTextIcon("◆ "+selected.shortName)
+                        setOnMarkerClickListener { _, _ -> if(next!=null && site!=null)pass(next);true }
+                    })
                 }
                 map.invalidate()
             }
@@ -233,11 +326,12 @@ private fun AprsMapBody(vm: RadioViewModel) {
                 }
             }
 
+            Text("© OpenStreetMap contributors",Modifier.background(Color(0xda101721),RoundedCornerShape(4.dp)).padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Ink)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FloatingActionButton(
                     onClick = {
                         vm.refreshPhoneLocation()
-                        mapViewRef?.controller?.animateTo(GeoPoint(phoneLat, phoneLon))
+                        mapViewRef?.controller?.animateTo(GeoPoint(site?.lat?:phoneLat,site?.lon?:phoneLon))
                     },
                     modifier = Modifier.size(44.dp)
                 ) {
@@ -266,6 +360,8 @@ private fun AprsMapBody(vm: RadioViewModel) {
             }
         }
     }
+}
+
 }
 
 @Composable

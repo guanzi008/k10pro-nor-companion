@@ -1,6 +1,7 @@
 package io.github.f0c.k10bleplus.sat
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
@@ -27,6 +28,7 @@ data class AmateurSatellite(
     val tle1: String = "",
     val tle2: String = ""
 ) {
+    val orbitOnly: Boolean get() = downlinkMHz<=0.0
     val isReceiveOnly: Boolean get() = uplinkMHz <= 0.0
     val isSstv: Boolean get() = mode.uppercase(Locale.US).contains("SSTV")
     val shortName: String
@@ -48,7 +50,7 @@ data class AmateurSatellite(
         }
 
     val channelLabel: String
-        get() = when (id) {
+        get() = if (orbitOnly) "轨道观测" else when (id) {
             "iss-fm" -> "FM (437.800 / 145.990)"
             "iss-aprs" -> "APRS (437.825)"
             "iss-sstv-u" -> "SSTV (437.550)"
@@ -92,12 +94,19 @@ data class SatellitePass(
  * Near-Earth SGP4 propagation and cached TLE updates
  * for amateur radio LEO satellites (mirrors K10 BLE Plus catalog & pass prediction).
  */
+data class Subpoint(val lat:Double,val lon:Double,val heightKm:Double)
+
 object SatelliteEngine {
     val defaultCatalog: List<AmateurSatellite> = listOf(
         AmateurSatellite("iss-fm", 25544, "ISS (FM Voice)", "FM Voice", 437.800, 145.990, 67.0),
         AmateurSatellite("iss-aprs", 25544, "ISS (APRS 437.825)", "APRS 1200", 437.825, 437.825, null),
         AmateurSatellite("iss-sstv-u", 25544, "ISS (SSTV 437.550)", "SSTV UHF", 437.550, 0.0, null),
         AmateurSatellite("iss-sstv-v", 25544, "ISS (SSTV 145.800)", "SSTV VHF", 145.800, 0.0, null),
+        // Observing targets have no preset radio channel. Never tune to 0.
+        AmateurSatellite("tiangong",48274,"中国空间站 · 天宫","轨道观测",0.0,0.0),
+        AmateurSatellite("hst",20580,"哈勃空间望远镜","轨道观测",0.0,0.0),
+        AmateurSatellite("landsat8",39084,"Landsat 8","轨道观测",0.0,0.0),
+        AmateurSatellite("landsat9",49260,"Landsat 9","轨道观测",0.0,0.0),
         AmateurSatellite("umka1-sstv", 57172, "UMKA-1 (RS40S · SSTV)", "SSTV", 437.625, 0.0, null),
         AmateurSatellite("sonate2-sstv", 59112, "SONATE-2 (SSTV)", "SSTV", 145.880, 0.0, null),
         AmateurSatellite("so50", 27607, "SO-50 (SaudiSat-1C)", "FM Voice", 436.795, 145.850, 67.0),
@@ -176,6 +185,39 @@ object SatelliteEngine {
         val xEcef = cosG * xEci + sinG * yEci
         val yEcef = -sinG * xEci + cosG * yEci
         return doubleArrayOf(xEcef, yEcef, zEci)
+    }
+
+    private fun geodetic(el: NearEarthOrbit, ms:Long):Subpoint? {
+        val (x,y,z)=satEcefKm(el,unixMsToJd(ms)) ?: return null
+        val p=sqrt(x*x+y*y)
+        val e2=0.0066943799901413165
+        var lat=atan2(z,p*(1-e2))
+        var n=RE
+        repeat(6) {
+            n=RE/sqrt(1-e2*sin(lat)*sin(lat))
+            lat=atan2(z+e2*n*sin(lat),p)
+        }
+        val h=if(abs(cos(lat))>1e-7)p/cos(lat)-n else abs(z)-n*(1-e2)
+        return Subpoint(lat*RAD2DEG,atan2(y,x)*RAD2DEG,h)
+    }
+    fun subpoint(sat:AmateurSatellite,time:Long):Subpoint? =
+        parseTle(sat.tle1,sat.tle2)?.let{geodetic(it,time)}
+
+    /** Segments stop at the date line to avoid drawing a line across the world. */
+    fun groundTrack(sat:AmateurSatellite,start:Long,end:Long):List<List<Subpoint>> {
+        if(end<=start || end-start>4*3600000L)return emptyList()
+        val orbit=parseTle(sat.tle1,sat.tle2) ?: return emptyList()
+        val segments=mutableListOf<MutableList<Subpoint>>()
+        var t=start
+        while(true){
+            val point=geodetic(orbit,t) ?: break
+            val old=segments.lastOrNull()?.lastOrNull()
+            if(old==null || abs(old.lon-point.lon)>180)segments.add(mutableListOf())
+            segments.last().add(point)
+            if(t==end)break
+            t=minOf(end,t+30000)
+        }
+        return segments
     }
 
     private fun observerEcefKm(latDeg: Double, lonDeg: Double, altKm: Double): DoubleArray {
@@ -324,7 +366,7 @@ object SatelliteEngine {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8_000
             readTimeout = 12_000
-            setRequestProperty("User-Agent", "K10Pro-Companion/0.3.9")
+            setRequestProperty("User-Agent", "K10Pro-Companion/0.7.0")
         }
         return try {
             connection.inputStream.bufferedReader().use { it.readText() }
@@ -351,9 +393,28 @@ object SatelliteEngine {
             val old = out[id]
             if (old == null || epoch > (parseTle(old.first,old.second)?.epochJd ?: 0.0)) out[id] = first to second
         }
-        val text = download("https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=tle")
-        text?.lineSequence()?.zipWithNext()?.forEach { (a,b) ->
-            if (a.startsWith("1 ") && b.startsWith("2 ")) add(a,b)
+        val groups=mutableListOf("amateur")
+        if (48274 in noradIds || 25544 in noradIds) groups.add("stations")
+        if (20580 in noradIds) groups.add("tdrss")
+        if (39084 in noradIds || 49260 in noradIds) groups.add("resource")
+        kotlinx.coroutines.coroutineScope {
+            groups.map { group -> async {
+                download("https://celestrak.org/NORAD/elements/gp.php?GROUP=$group&FORMAT=tle")
+            } }.forEach { task ->
+                task.await()?.lineSequence()?.zipWithNext()?.forEach { (a,b) ->
+                    if (a.startsWith("1 ") && b.startsWith("2 ")) add(a,b)
+                }
+            }
+        }
+        val missing=listOf(48274,20580,39084,49260,25544).filter { it in noradIds && it !in out }
+        kotlinx.coroutines.coroutineScope {
+            missing.map { id -> async {
+                download("https://celestrak.org/NORAD/elements/gp.php?CATNR=$id&FORMAT=tle")
+            } }.forEach { task ->
+                task.await()?.lineSequence()?.zipWithNext()?.forEach { (a,b) ->
+                    if (a.startsWith("1 ") && b.startsWith("2 ")) add(a,b)
+                }
+            }
         }
         val today = unixMsToJd(System.currentTimeMillis())
         if (out.size < noradIds.size || out.values.any { (a,b) ->
