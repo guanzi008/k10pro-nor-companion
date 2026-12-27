@@ -17,3 +17,4 @@
 /ios/Sources/Info.plist
 /ios/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 /ios/*.ipa
+/ios/compiler/node_modules/

@@ -2,7 +2,7 @@ name: Build mobile apps
 on:
   push:
     branches: [main]
-    paths: [android/**, ios/**, web/**, scripts/build-ios-site.sh, scripts/build-ipa.sh, scripts/verify-ipa.py, .github/workflows/mobile.yml]
+    paths: [android/**, ios/**, web/**, scripts/build-ios-site.sh, scripts/build-sstv.sh, scripts/build-ipa.sh, scripts/verify-ipa.py, .github/workflows/mobile.yml]
   workflow_dispatch:
     inputs:
       macos:
@@ -39,6 +39,10 @@ jobs:
           echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip' | shasum -a 256 -c -
           unzip -q xcodegen.zip
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - run: bash scripts/build-ipa.sh
       - uses: actions/upload-artifact@v4
         with:

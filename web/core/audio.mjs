@@ -59,7 +59,9 @@ export function waveFile(chunks, count) {
 
 /** Record one squelch segment at a time. Limit queued playback and recording memory. */
 export class RadioAudio {
-  constructor({ sink, onRecording, onUpdate = () => {} }) {
+  constructor({ sink, onRecording, onUpdate = () => {}, onPcm = () => {}, onStop = () => {} }) {
+    this.onPcm = onPcm;
+    this.onStop = onStop;
     this.sink = sink;
     this.onRecording = onRecording;
     this.onUpdate = onUpdate;
@@ -80,7 +82,7 @@ export class RadioAudio {
     this.active = true;
     this.open = false;
     this.previous = null;
-    this.lost = this.received = 0;
+    this.lost = this.received = this.missedMs = 0;
     this.pendingGap = true;
     this.onUpdate();
   }
@@ -90,6 +92,7 @@ export class RadioAudio {
     this.previous = null;
     this.sink.clear();
     this.finishRecording();
+    this.onStop();
     this.onUpdate();
   }
 
@@ -135,13 +138,18 @@ export class RadioAudio {
     this.open = true;
     const gap = this.pendingGap || frame.gap || missed > 0;
     this.pendingGap = false;
+    const skipped = data[1] & 128 ? (data[1] >> 4) & 7 : 0;
+    this.missedMs += skipped*10;
+    const silence = (missed <= 128 && !frame.gap ? missed*frame.samples.length : 0) + skipped*80;
+    if (silence) this.onPcm(new Int16Array(silence));
+    this.onPcm(frame.samples);
     if (this.play) this.sink.push(frame.samples, gap);
     if (this.manual || this.autoRecord) {
       if (!this.record) this.record = { chunks: [], count: 0, time: Date.now() };
       // Preserve the WAV timebase across short notification gaps.
-      if (missed > 0 && missed <= 8 && !frame.gap) {
-        this.record.chunks.push(new Uint8Array(missed * FRAME_SAMPLES * 2));
-        this.record.count += missed * FRAME_SAMPLES;
+      if (silence) {
+        this.record.chunks.push(new Uint8Array(silence * 2));
+        this.record.count += silence;
       }
       this.record.chunks.push(pcmBytes(frame.samples));
       this.record.count += frame.samples.length;

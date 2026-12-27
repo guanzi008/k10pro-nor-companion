@@ -30,7 +30,7 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
             platforms.append(struct.unpack_from('<I', data, cursor+8)[0])
         cursor += length
     assert platforms == [2], 'expected PLATFORM_IOS, not simulator or macOS'
-    for item in ['index.html', 'app.js', 'style.css', 'satellite.LICENSE.md', 'LICENSE']:
+    for item in ['index.html', 'app.js', 'sstv.js', 'NOTICE', 'LICENSE-APACHE', 'style.css', 'satellite.LICENSE.md', 'LICENSE']:
         content = ipa.read(root+'Site/'+item)
         assert content
         if item in ('index.html', 'style.css'):
