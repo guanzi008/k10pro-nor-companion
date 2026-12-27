@@ -40,3 +40,12 @@
 测试短帧恢复时，在 `--audio` 后加 `--drop-audio-ack --drop-long --robot36 android/app/build/robot36-main-classic.bin`。省略 `--robot36` 时，每个短帧由 ARM 模拟器即时计算，主机性能会影响发送间隔。
 
 仿真没有覆盖实物蓝牙模块的缓冲和分包、电磁干扰、射频静噪或真实卫星过境。调频、关静噪和断线时未采集到的声音无法还原。
+
+
+### Android 原生页面回归
+
+使用主 README 的 Android 模拟器与 ARM 固件环境。保留默认的自动录音开关，在测试参数中使用 `--sstv --robot36 android/app/build/robot36-main-ble.bin --shots /tmp/k10-shots`，从「镜像 → SSTV」检查实时开关、逐行预览、帧数、图库和录音数量。数字直输版选 `mainDirect` 并使用同名样本。原有「实时电台」内的联测仍使用 `--audio --robot36`。
+
+用 `--mirror --usb-absent` 验证已连接蓝牙时，从槽位页尝试连接不存在的 USB 手台，返回后仍可读屏、收听并查看实时频率。测试需使用无 OTG 外设的模拟器。
+
+使用 `node tests/android-sstv.mjs --wav /tmp/K10-Robot36.wav` 生成 8 kHz 单声道的 Robot 36 灰阶信号。复制到模拟器下载目录，从「SSTV → 导入 WAV 解码」选择文件，图库应新增一张 320 × 240 图片。打开图片并选择「保存 PNG」，在下载目录检查尺寸。
