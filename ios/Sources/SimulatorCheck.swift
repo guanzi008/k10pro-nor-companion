@@ -25,7 +25,11 @@ extension PhoneBridge {
                             bounds.every(r=>r.width>0 && r.y===bounds[0].y && r.left>=0 && r.right<=innerWidth),
                             document.querySelectorAll('[data-view="'+name+'"]:not(.elsewhere)').length];
                     """
-                    let result = try await webView.callAsyncJavaScript(js, arguments:["name":name], in:nil, in:.page)
+                    let result: Any = try await withCheckedThrowingContinuation { continuation in
+                        webView.callAsyncJavaScript(js,arguments:["name":name],in:nil,in:.page) { response in
+                            continuation.resume(with:response)
+                        }
+                    }
                     guard let fields=result as? [Any], fields.count==5, fields[0] as? String == name,
                           let total=fields[1] as? Int, let width=fields[2] as? Int, total<=width+1,
                           fields[3] as? Bool == true, (fields[4] as? Int ?? 0)>0

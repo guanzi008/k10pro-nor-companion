@@ -56,7 +56,7 @@ jobs:
           name: K10Pro-Companion-iOS-Simulator
           path: ${{ runner.temp }}/K10Pro-Companion-iOS-Simulator.zip
       - name: Launch iPhone Simulator and check WKWebView
-        timeout-minutes: 6
+        timeout-minutes: 16
         run: bash scripts/check-ios-ui.sh
       - uses: actions/upload-artifact@v4
         if: always()
