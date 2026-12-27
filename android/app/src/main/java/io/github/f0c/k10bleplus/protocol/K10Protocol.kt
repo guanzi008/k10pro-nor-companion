@@ -328,7 +328,8 @@ object K10Protocol {
         return packFrame(CMD_APRS_CFG_WRITE, body.toByteArray())
     }
 
-    fun makeAudioCommand(op: Int): ByteArray = packFrame(CMD_AUDIO, byteArrayOf((op and 0xFF).toByte(), 0))
+    fun makeAudioCommand(op: Int, compact: Boolean = false): ByteArray =
+        packFrame(CMD_AUDIO, byteArrayOf((op and 0xFF).toByte(), if (op == 1 && compact) 0x40 else 0))
 
     private fun toStockDDMM(absDeg: Double): Long {
         val d = floor(absDeg)

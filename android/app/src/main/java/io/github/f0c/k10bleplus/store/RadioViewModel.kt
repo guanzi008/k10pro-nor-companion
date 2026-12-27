@@ -277,7 +277,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             audio.enqueueStatus(body, signal)
         }
         ble.onAdpcmFrame = { body, ts ->
-            if (body.size == 165 && body[1].toInt() and 0x80 != 0) {
+            if ((body.size == 165 || body.size == 229) && body[1].toInt() and 0x80 != 0) {
                 _batteryBars.value = ((body[1].toInt() ushr 1) and 7).coerceAtMost(5)
             }
             audio.enqueueAudio(body, ts)

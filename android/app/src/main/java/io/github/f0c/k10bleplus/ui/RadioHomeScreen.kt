@@ -710,6 +710,7 @@ fun AudioStatusLine(vm: RadioViewModel) {
     val recSec by vm.audio.recSeconds.collectAsState()
     val received by vm.audio.framesReceived.collectAsState()
     val lost by vm.audio.framesLost.collectAsState()
+    val captureLoss by vm.audio.captureLossMs.collectAsState()
     val played by vm.audio.playedSamples.collectAsState()
     val errors by vm.audio.playbackErrors.collectAsState()
     val boost by vm.audio.boost.collectAsState()
@@ -763,6 +764,7 @@ fun AudioStatusLine(vm: RadioViewModel) {
                     if (received > 0) {
                         val seconds = played / 8000
                         Text("接收 ${received} 帧 · 丢失 ${lost} 帧" +
+                            (if (captureLoss > 0) " · 采样缺失 ≥${captureLoss} ms" else "") +
                             (if (played > 0) " · 监听 ${seconds} 秒" else "") +
                             (if (errors > 0) " · 播放异常 $errors" else ""),
                             style = MaterialTheme.typography.labelSmall,

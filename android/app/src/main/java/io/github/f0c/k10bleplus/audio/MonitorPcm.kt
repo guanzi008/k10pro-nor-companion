@@ -18,7 +18,7 @@ internal class MonitorPcm {
     private var first = true
 
     fun frame(samples: ShortArray, gap: Boolean, missing: Int): ShortArray {
-        val lead = if (!first && missing in 1..2) missing * 320 else 0
+        val lead = if (!first && missing in 1..2) missing * samples.size else 0
         if (!gap && lead == 0 && !first) {
             last = samples.last().toInt()
             return samples

@@ -169,6 +169,7 @@ class K10BleManager(private val context: Context) {
     val isUsb: Boolean get() = usb != null
     @Volatile var usbPanel = false
         private set
+    @Volatile private var compactAudio = false
     private var failedHealthChecks = 0
     @Volatile var enhanced = false
         private set
@@ -519,6 +520,7 @@ class K10BleManager(private val context: Context) {
         usb = null
         usbPanel = false
         enhanced = false
+        compactAudio = false
         usbHeartbeat?.cancel()
         usbHeartbeat = null
         if (oldUsb != null) runCatching { oldUsb.close() }
@@ -971,6 +973,7 @@ class K10BleManager(private val context: Context) {
         if (lastStockStatus?.reportMode != status.reportMode) reports.reset()
         lastStockStatus = status
         enhanced = rep.body[95].toInt() == 0x38
+        compactAudio = enhanced && !isUsb && rep.body[58].toInt() == 0x40 && _mtuSize.value >= 241
         if (isUsb && enhanced && usbHeartbeat == null) {
             val port = usb
             usbHeartbeat = scope.launch(Dispatchers.Main.immediate) {
@@ -1115,7 +1118,7 @@ class K10BleManager(private val context: Context) {
         if (op == 1 && !isUsb) check((lastStockStatus?.reportMode ?: 0) in 0..1) { "请在手台切换到原厂 APRS 上报模式" }
         if (op == 1) audioOn = true
         try {
-            val rep = sendCommand(K10Protocol.makeAudioCommand(op), K10Protocol.REP_AUDIO, 3000L)
+            val rep = sendCommand(K10Protocol.makeAudioCommand(op,compactAudio), K10Protocol.REP_AUDIO, 3000L)
             val parsed = K10AudioReply.decode(rep.body) ?: throw IllegalStateException("Invalid 0x07E1 reply")
             if (op <= 1) {
                 audioOn = (op == 1 && parsed.status == 0)

@@ -116,7 +116,7 @@ class K10AudioEngine(private val context: Context) {
     private val _sstv = MutableStateFlow(prefs.getBoolean("sstv", true))
     val sstv: StateFlow<Boolean> = _sstv.asStateFlow()
 
-    private val _boost = MutableStateFlow(prefs.getBoolean("boost", false))
+    private val _boost = MutableStateFlow(prefs.getBoolean("boost", true))
     val boost: StateFlow<Boolean> = _boost.asStateFlow()
 
     private val _isBoosting = MutableStateFlow(false)
@@ -137,6 +137,9 @@ class K10AudioEngine(private val context: Context) {
     private val _framesReceived = MutableStateFlow(0L)
     val framesReceived: StateFlow<Long> = _framesReceived.asStateFlow()
 
+    private val pcm = RadioPcm()
+    private val _captureLossMs = MutableStateFlow(0L)
+    val captureLossMs = _captureLossMs.asStateFlow()
     private val _framesLost = MutableStateFlow(0L)
     val framesLost: StateFlow<Long> = _framesLost.asStateFlow()
 
@@ -177,8 +180,8 @@ class K10AudioEngine(private val context: Context) {
     private data class Playback(val epoch: Int, val samples: ShortArray, val gap: Boolean, val missing: Int)
     private val generation = AtomicInteger()
     private val monitorGeneration = AtomicInteger()
-    private val incoming = Channel<Incoming>(24, BufferOverflow.DROP_OLDEST)
-    private val playback = Channel<Playback>(6, BufferOverflow.DROP_OLDEST)
+    private val incoming = Channel<Incoming>(64, BufferOverflow.DROP_OLDEST)
+    private val playback = Channel<Playback>(12, BufferOverflow.DROP_OLDEST)
     private val _playedSamples = MutableStateFlow(0L)
     val playedSamples = _playedSamples.asStateFlow()
     private val _playbackErrors = MutableStateFlow(0L)
@@ -277,6 +280,7 @@ class K10AudioEngine(private val context: Context) {
         if (st == AudioStreamState.Starting) {
             _framesReceived.value = 0
             _framesLost.value = 0
+            _captureLossMs.value = 0
             _playedSamples.value = 0
             _playbackErrors.value = 0
         }
@@ -349,25 +353,26 @@ class K10AudioEngine(private val context: Context) {
 
     @Synchronized
     private fun onAdpcmFrame(body: ByteArray, arrivedAtMs: Long) {
-        val decoded = decodeAdpcm(body) ?: return
+        val decoded = pcm.decode(body) ?: return
         val (seq, gap, samples) = decoded
         val distance = lastSeq?.let { (seq - it) and 255 }
         if (!gap && distance != null && (distance == 0 ||
             (distance > 240 && arrivedAtMs - recLastAudioUptimeMs < 500))) return
         if (_status.value?.open == false) _status.value = _status.value?.copy(open = true)
-        var missedSamples = 0
-        if (lastSeq == null) {
-            clockMs = (arrivedAtMs - FRAME_MS).toDouble()
-        } else if (gap) {                   // the squelch was closed or the radio left frames out
-            missedSamples = silenceUpTo(arrivedAtMs - FRAME_MS)
-        } else {
-            val miss = (seq - lastSeq!! - 1) and 0xFF
-            if (miss in 1..24) {
-                _framesLost.value += miss
-                missedSamples = miss * ADPCM_SAMPLES
-            } else if (miss > 24) {
-                missedSamples = silenceUpTo(arrivedAtMs - FRAME_MS)
+        val duration = samples.size / 8L
+        val captureBlocks = RadioPcm.captureMisses(body)
+        _captureLossMs.value += captureBlocks*10L
+        val lost = if (distance != null && distance in 2..128) distance-1 else 0
+        _framesLost.value += lost
+        // Arrival jitter must never lengthen a continuous SSTV scan line.
+        // Only squelch transitions use elapsed time. DMA reports 10 ms blocks.
+        val missedSamples = when {
+            lastSeq == null -> {
+                clockMs = (arrivedAtMs-duration).toDouble()
+                0
             }
+            gap -> maxOf(lost*samples.size,silenceUpTo(arrivedAtMs-duration))
+            else -> lost*samples.size + captureBlocks*80
         }
         lastSeq = seq
         _framesReceived.value += 1
@@ -422,7 +427,7 @@ class K10AudioEngine(private val context: Context) {
 
         if (_monitor.value) {
             playback.trySend(Playback(monitorGeneration.get(), samples, gap || missedSilenceSamples > 0,
-                missedSilenceSamples / ADPCM_SAMPLES))
+                missedSilenceSamples / samples.size))
         }
 
         recLastAudioUptimeMs = arrivedAtMs
@@ -473,6 +478,7 @@ class K10AudioEngine(private val context: Context) {
         stopMonitor()
         _status.value = null
         lastSeq = null
+        pcm.reset()
         pendingSilence = 0
         while (sstvQueue.tryReceive().isSuccess) { /* old audio is not for the new decoder */ }
         _level.value = 0f
@@ -696,8 +702,8 @@ class K10AudioEngine(private val context: Context) {
                     releaseAudioTrack()
                     epoch = block.epoch
                     smoother = MonitorPcm()
-                    // Collect up to two more 40 ms frames before first playout.
-                    delay(80L)
+                    // Prebuffer two frames before first playout.
+                    delay(if (block.samples.size == 560) 140L else 80L)
                 }
                 if (epoch != monitorGeneration.get() || !_monitor.value) continue
                 val pcm = smoother.frame(block.samples, block.gap, block.missing)
@@ -741,7 +747,7 @@ class K10AudioEngine(private val context: Context) {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(max(minBuf, 1920))
+            .setBufferSizeInBytes(max(minBuf, 3360))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         track.play()
@@ -901,11 +907,11 @@ class K10AudioEngine(private val context: Context) {
         )
 
         fun decodeAdpcm(b: ByteArray): Triple<Int, Boolean, ShortArray>? {
-            if (b.size != 5 + ADPCM_SAMPLES / 2 || b[4].toInt() !in 0..88) return null
+            if ((b.size != 165 && b.size != 229) || b[4].toInt() !in 0..88) return null
             var pred = b.readS16LE(2)
             var idx = min(b[4].toInt() and 0xFF, 88)
-            val out = ShortArray(ADPCM_SAMPLES)
-            for (i in 0 until ADPCM_SAMPLES) {
+            val out = ShortArray((b.size-5)*2)
+            for (i in out.indices) {
                 val byteVal = b[5 + i / 2].toInt() and 0xFF
                 val c = (byteVal ushr ((i and 1) * 4)) and 0x0F
                 val step = IMA_STEP[idx]
