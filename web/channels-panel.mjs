@@ -60,6 +60,7 @@ export function bindChannels(el, showStatus, canSave = () => true) {
     el('channel-filter').value = '';
     render();
     read.disabled = !next?.identity || next.locked;
+    if(el('channel-add'))el('channel-add').disabled=read.disabled;
     status.textContent = next?.locked ? '手台设有密码，请用写频工具授权。' :
       '连接后读取指定范围的信道。';
   }
@@ -86,15 +87,31 @@ export function bindChannels(el, showStatus, canSave = () => true) {
     }
     showStatus(el('edit-status'), '');
     el('edit-save').disabled = el('edit-cancel').disabled = false;
+    if(row.empty){
+      el('edit-title').textContent='新建信道 '+row.number;
+      el('edit-frequency').value='';
+    }
     dialog.showModal();
+    const body=dialog.querySelector('.editor-body');
+    if(body)body.scrollTop=0;
   }
 
+  if(el('channel-add')) el('channel-add').onclick=async()=>{
+    const owner=session;
+    if(!owner || reading || saving || owner.configBusy || !canSave()) {showStatus(status,'请先结束其他操作。',true);return;}
+    reading=read.disabled=owner.configBusy=true;
+    try {
+      const row=await owner.freeChannel();
+      if(session===owner) openEditor(row);
+    } catch(e) {if(session===owner)showStatus(status,e.message,true);}
+    finally{owner.configBusy=false;if(session===owner)reading=read.disabled=false;}
+  };
   el('channel-form').addEventListener('submit', async event => {
     event.preventDefault();
     const current = session;
     if (!current?.identity || current.locked || reading) return;
     if (!canSave() || current.configBusy) {showStatus(status,'请先退出调频、收音或设置读写。',true);return;}
-    reading = read.disabled = true;
+    reading = read.disabled = current.configBusy = true;
     showStatus(status, '正在读取…');
     try {
       const result = await current.channels(el('first').valueAsNumber, el('count').valueAsNumber, (done, total) => {
@@ -107,6 +124,7 @@ export function bindChannels(el, showStatus, canSave = () => true) {
     } catch (error) {
       if (session === current) showStatus(status, error.message, true);
     } finally {
+      current.configBusy=false;
       if (session === current) { reading = false; read.disabled = current.closed; }
     }
   });
@@ -131,11 +149,11 @@ export function bindChannels(el, showStatus, canSave = () => true) {
     event.preventDefault();
     const target = editing;
     if (!target || saving) return;
-    if (!canSave()) {
+    if (!canSave() || target.session.configBusy) {
       showStatus(el('edit-status'), '请先结束实时调频、接收音频或短波收听。', true);
       return;
     }
-    saving = true;
+    saving = target.session.configBusy = true;
     el('edit-save').disabled = el('edit-cancel').disabled = true;
     for (const input of fields.values()) input.disabled = true;
     showStatus(el('edit-status'), '正在核对原信道…');
@@ -155,7 +173,12 @@ export function bindChannels(el, showStatus, canSave = () => true) {
       }
       const result = await target.session.saveChannel(target.row, changes);
       if (editing !== target || session !== target.session) return;
-      const updated = { ...target.row, ...decodeChannel(result.record, target.row.number), raw: result.record };
+      const updated = { ...decodeChannel(result.record,target.row.number), raw:result.record, attribute:result.attribute };
+      if(target.row.empty) {
+        rows.push(updated);
+        rows.sort((a,b)=>a.number-b.number);
+        el('channel-filter').value='';
+      }
       rows = rows.map(row => row.number === updated.number ? updated : row);
       render();
       dialog.close();
@@ -165,6 +188,8 @@ export function bindChannels(el, showStatus, canSave = () => true) {
     } catch (error) {
       if (editing === target) showStatus(el('edit-status'), error.message, true);
     } finally {
+      target.session.configBusy=false;
+      if(session!==target.session)return;
       saving = false;
       el('edit-save').disabled = el('edit-cancel').disabled = false;
       for (const input of fields.values()) input.disabled = false;

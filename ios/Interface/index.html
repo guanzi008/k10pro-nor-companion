@@ -123,8 +123,9 @@
           <h2 id="channels-title">信道</h2>
           <form id="channel-form" class="channel-form">
             <label>起始<input id="first" type="number" min="1" max="999" value="1" required></label>
-            <label>数量<input id="count" type="number" min="1" max="64" value="16" required></label>
+            <label>数量<input id="count" type="number" min="1" max="999" value="16" required></label>
             <button id="read-channels" class="secondary" disabled>读取</button>
+            <button id="channel-add" type="button" disabled>新建</button>
           </form>
         </div>
         <p id="channel-status" class="hint" role="status">连接后读取指定范围的信道。</p>

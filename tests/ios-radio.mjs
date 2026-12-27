@@ -21,6 +21,7 @@ try {
     page.setDefaultTimeout(9500);
     const board = armBle(python, archive, variant, { serial, panel:serial, mtu:serial?64:20 });
     const errors = [], files = [], writes = [];
+    let connections=0;
     let session, currentFile;
     page.on('pageerror', e => errors.push(e.message));
     const notify = detail => page.evaluate(detail =>
@@ -58,6 +59,10 @@ try {
           return;
         }
         if (action === 'connect') {
+          if(connections++) {
+            assert.ok(message.reconnect);
+            await board.send('reconnect');
+          }
           session = message.session;
           assert.equal(message.transport,serial?'serial':'ble');
         }
@@ -132,6 +137,27 @@ try {
       await page.click('#read-channels');
       await page.waitForSelector('#channel-rows button');
       assert.match(await page.innerText('#channel-rows'),/本地中继/);
+      await page.click('#channel-rows button');
+      await page.fill('#edit-name','联测信道');
+      await page.fill('#edit-rxTone','88.5');
+      await page.click('#edit-save');
+      await page.waitForSelector('#channel-editor',{state:'hidden'});
+      await page.click('#read-channels');
+      await page.waitForFunction(()=>!document.getElementById('read-channels').disabled);
+      assert.match(await page.innerText('#channel-rows'),/联测信道/);
+      await page.click('#channel-rows button');
+      assert.equal(await page.inputValue('#edit-rxTone'),'88.5');
+      await page.click('#edit-cancel');
+      await page.click('#channel-add');
+      await page.waitForSelector('#channel-editor');
+      await page.fill('#edit-name','新建联测');
+      await page.fill('#edit-frequency','145.53750');
+      await page.click('#edit-save');
+      await page.waitForSelector('#channel-editor',{state:'hidden'});
+      assert.match(await page.innerText('#channel-rows'),/新建联测/);
+      await page.fill('#count','1');
+      await page.click('#read-channels');
+      await page.waitForFunction(()=>!document.getElementById('read-channels').disabled);
       await page.click('[data-page=settings]');
       await page.click('#settings-read');
       await page.waitForFunction(()=>!document.getElementById('settings-fields').disabled);
@@ -162,6 +188,14 @@ try {
       await page.click('#station-map');
       if(process.env.K10_LAYOUT && !serial && variant==='main') await checkLayout(page);
       await page.click('[data-page=radio]');
+      if (!serial) {
+        await board.send('disconnect');
+        await notify({disconnected:true,error:'模拟蓝牙断开'});
+        await page.waitForFunction(()=>document.body.dataset.link==='off');
+        await page.waitForFunction(()=>document.body.dataset.link==='on');
+        await page.waitForSelector('#vfo-a strong');
+        assert.equal(connections,2);
+      }
       await page.click('#disconnect');
       await page.waitForSelector('#ble');
       assert.deepEqual(errors,[]);

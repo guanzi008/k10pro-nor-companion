@@ -365,7 +365,7 @@ export function bindLivePanel(el, showStatus) {
   }
 
   function enterTracking() {
-    if (!session?.live || !snapshot || shortwave || shuttingDown || audioPending || manualRequest) return false;
+    if (!session?.live || session.configBusy || !snapshot || shortwave || shuttingDown || audioPending || manualRequest) return false;
     const needsRestore = manualTune;
     manualTune = false;
     satTuning = true;
@@ -375,7 +375,7 @@ export function bindLivePanel(el, showStatus) {
   for (const [i,id] of ['vfo-a','vfo-b'].entries()) {
     el(id).addEventListener('click', async () => {
       const target = session;
-      if (!target?.live || !snapshot || switching || manualRequest || audioPending || satTuning) return;
+      if (!target?.live || target.configBusy || !snapshot || switching || manualRequest || audioPending || satTuning) return;
       if (manualTune || shortwave) { showStatus(liveNote, '请先恢复机身调频或退出短波。', true); return; }
       switching = true;
       try {
@@ -519,7 +519,7 @@ export function bindLivePanel(el, showStatus) {
   el('sw-form').addEventListener('submit', async event => {
     event.preventDefault();
     try {
-      if (!session || audio.active || satTuning) throw Error('请先停止音频或卫星跟踪');
+      if (!session || session.configBusy || audio.active || satTuning) throw Error('请先停止音频或卫星跟踪');
       if (manualTune) await stopTuning();
       swStatus(await session.shortwave('tune', {
         hz: parseMHz(el('sw-frequency').value), mode: Number(el('sw-mode').value),
@@ -544,7 +544,7 @@ export function bindLivePanel(el, showStatus) {
       el('tune-form').querySelector('[type="submit"]').disabled = enabled || shortwave || !session?.live;
     },
     canTrack: () => Boolean(session?.live && !shortwave && !shuttingDown),
-    safeToEdit: () => !audio.active && !audioPending && !shortwave && !manualTune && !satTuning,
+    safeToEdit: () => !manualRequest && !switching && !audio.active && !audioPending && !shortwave && !manualTune && !satTuning,
     enterTracking,
   };
 }

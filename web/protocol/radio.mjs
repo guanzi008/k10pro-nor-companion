@@ -15,8 +15,7 @@ const CHANNEL_FIELDS = {
   direction: [12, 2], bandwidth: [13, 1], power: [16, 2], reverse: [18, 1],
   modulation: [21, 3], squelch: [23, 9], aprs: [61, 1],
 };
-// Stock 8.01.53 frequency envelopes, inclusive, in Hz. Frequency editing
-// in the App keeps the existing band's attribute byte.
+// Stock 8.01.53 frequency envelopes, inclusive, in Hz.
 const BANDS = [[25000000, 76000000], [108000000, 135999900], [136000000, 173999900],
   [174000000, 349999900], [350000000, 399999900], [400000000, 469999900], [470000000, 580000000]];
 
@@ -369,10 +368,15 @@ export class RadioSession {
 
   async channels(first, count, onProgress = () => {}) {
     this.unlocked();
-    if (!Number.isInteger(first) || !Number.isInteger(count) || first < 1 || count < 1 || count > 64 || first + count - 1 > CHANNEL_COUNT) {
-      throw new Error('请输入 1 至 999 范围内的信道，每次最多读取 64 个');
+    if (!Number.isInteger(first) || !Number.isInteger(count) || first < 1 || count < 1 || count > CHANNEL_COUNT || first + count - 1 > CHANNEL_COUNT) {
+      throw new Error('起始信道和数量必须在 1 到 999 的范围内');
     }
-    return this.run(() => this.readChannels(first, count, onProgress));
+    const output=[];
+    for(let offset=0;offset<count;offset+=64) {
+      const length=Math.min(64,count-offset);
+      output.push(...await this.run(()=>this.readChannels(first+offset,length,n=>onProgress(offset+n,count))));
+    }
+    return output;
   }
 
   async readChannels(first, count, onProgress) {
@@ -395,6 +399,19 @@ export class RadioSession {
     return result;
   }
 
+  async freeChannel() {
+    this.unlocked();
+    for(let i=0;i<CHANNEL_COUNT;i+=128) {
+      const at=(await this.read(ATTRIBUTES+i, Math.min(128,CHANNEL_COUNT-i))).indexOf(255);
+      if (at!==-1) {
+        const raw=new Uint8Array(CHANNEL_BYTES);
+        raw[14]=9; raw[22]=255;
+        return {number:1+i+at,raw,attribute:255,empty:true};
+      }
+    }
+    throw Error('没有空闲信道');
+  }
+
   async saveChannel(channel, changes) {
     this.unlocked();
     if (!Number.isInteger(channel.number) || channel.number < 1 || channel.number > CHANNEL_COUNT)
@@ -404,15 +421,16 @@ export class RadioSession {
     return this.run(async () => {
       const [attribute] = await this.readRecord(ATTRIBUTES + index, 1);
       const current = await this.readRecord(address, CHANNEL_BYTES);
-      if (attribute === 255 || attribute !== channel.attribute || !same(current, channel.raw))
+      const creating=channel.empty===true && attribute===255;
+      if (attribute !== channel.attribute || (!creating && (attribute===255 || !same(current,channel.raw))))
         throw new ProtocolError('手台信道已有改动，请重新读取后编辑', 'STALE_CHANNEL');
-      if (same(next, current)) return { record: current, reloaded: false, saved: false };
+      if (!creating && same(next, current)) return { record: current, attribute, reloaded: false, saved: false };
       const proposed = channelSettings(next);
-      if (Object.hasOwn(changes, 'frequency')) {
-        const index = attribute & 15;
-        const [lower, upper] = BANDS[index] ?? [];
-        if (!(proposed.frequency >= lower && proposed.frequency <= upper))
-          throw Error('跨频段改频请使用完整写频工具');
+      let nextAttribute=attribute;
+      if (creating || Object.hasOwn(changes, 'frequency')) {
+        const index=BANDS.findIndex(([min,max])=>proposed.frequency>=min && proposed.frequency<=max);
+        if(index<0)throw Error('接收频率超出手台频段');
+        nextAttribute=(creating?0:attribute&0xf0)|index;
         const header = await this.readRecord(0x19000, 16);
         if (header[8] === 1) {
           const group = header[9];
@@ -421,15 +439,24 @@ export class RadioSession {
             throw Error('请用写频工具核对自定义频段组');
           const region = await this.readRecord(base, 76);
           const limits = view(region);
-          if (region[index] !== 1 || proposed.frequency < limits.getUint32(0x10 + index * 4, true) * 10 ||
-              proposed.frequency > limits.getUint32(0x30 + index * 4, true) * 10)
+          // Match Stock53.bandIndex: unset boundaries are FF and mean
+          // the OEM limits. Do not manufacture an enabled custom band.
+          const [min,max]=BANDS[index];
+          const boundary=(at,stock)=>{
+            const hz=limits.getUint32(at+index*4,true)*10;
+            return hz>=min && hz<=max ? hz:stock;
+          };
+          let lo=boundary(0x10,min),hi=boundary(0x30,max);
+          if(lo>=hi) [lo,hi]=[min,max];
+          const fallback=index===5 && region.subarray(0,7).every(x=>x===0);
+          if ((!region[index] && !fallback) || proposed.frequency<lo || proposed.frequency>hi)
             throw Error('接收频率超出手台已启用的自定义范围');
         }
       }
       if (['frequency', 'offset', 'direction'].some(key => Object.hasOwn(changes, key))) {
         const tx = proposed.frequency + (proposed.direction === 1 ? proposed.offset :
           proposed.direction === 2 ? -proposed.offset : 0);
-        if (proposed.direction > 2 || tx < 25000000 || tx > 580000000)
+        if (proposed.direction > 2 || !BANDS.some(([lo,hi])=>tx>=lo && tx<=hi))
           throw Error('频差计算后的发射频率超出原厂范围');
       }
       const ack = await this.exchange(buildWrite(address, next, this.sessionId, this.profile),
@@ -437,6 +464,15 @@ export class RadioSession {
       parseWriteReply(ack, address);
       const record = await this.readRecord(address, CHANNEL_BYTES);
       if (!same(record, next)) throw new ProtocolError('写入后信道回读不符，请重新读取确认', 'READBACK_MISMATCH');
+      // Expose a new record to the scanner only after all 64 bytes match.
+      if(nextAttribute!==attribute){
+        const slot=ATTRIBUTES+index;
+        if((await this.readRecord(slot,1))[0]!==attribute) throw Error('信道属性已改变，请重新读取');
+        const attrAck=await this.exchange(buildWrite(slot,Uint8Array.of(nextAttribute),this.sessionId,this.profile),
+          COMMAND.WRITE_REPLY,body=>body.length===4 && view(body).getUint32(0,true)===slot);
+        parseWriteReply(attrAck,slot);
+        if((await this.readRecord(slot,1))[0]!==nextAttribute)throw Error('信道属性回读不符，请重新读取');
+      }
       let reloaded = false, reloadError = null;
       if (this.live) {
         try {
@@ -446,7 +482,7 @@ export class RadioSession {
           reloadError = error.message;
         }
       }
-      return { record, reloaded, saved: true, reloadError };
+      return { record, attribute:nextAttribute, reloaded, saved: true, reloadError };
     });
   }
 
