@@ -10,6 +10,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     private let notifyUUID = CBUUID(string: "FFF3")
     private lazy var central = CBCentralManager(delegate: self, queue: .main)
     private let sensors = NavigationSensors()
+    private let mic = WiredMic()
     private let stations = Stations()
     private var usb: USBLink?
     private var lastRadio: CBPeripheral?
@@ -79,6 +80,21 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
                 central.connect(lastRadio)
             } else if central.state == .poweredOn { scan() }
             else if central.state != .unknown && central.state != .resetting { fail("请开启蓝牙并允许工作台访问") }
+        case "mic-authorize" where session == token && connectId == nil:
+            mic.authorize { [weak self] reason in
+                guard let self, self.session == token else { return }
+                if let reason { self.emit(["id":id,"error":reason]) }
+                else { self.emit(["id":id]) }
+            }
+        case "mic-start" where session == token && connectId == nil:
+            if let error = mic.start() { emit(["id":id,"error":error]) }
+            else { emit(["id":id]) }
+        case "mic-gate" where session == token && connectId == nil:
+            if mic.gate() { emit(["id":id]) }
+            else { mic.stop(); emit(["id":id,"error":"送话线路已断开"]) }
+        case "mic-stop" where session == token:
+            mic.stop()
+            emit(["id":id])
         case "write" where session == token && connectId == nil:
             if let usb {
                 guard let value = request["data"] as? String, let chunk = Data(base64Encoded: value),
@@ -231,6 +247,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     }
 
     func observeBackground() {
+        mic.lost = { [weak self] in self?.signal("k10-mic-lost", [:]) }
         stations.output = { [weak self] event in self?.signal("k10-aprs",event) }
         sensors.output = { [weak self] event in self?.signal("k10-sensors", event) }
         sensors.orientation = { [weak self] in self?.web?.window?.windowScene?.interfaceOrientation ?? .portrait }
@@ -375,6 +392,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     }
 
     func disconnect() {
+        mic.stop()
         guard session != nil else { return }
         session = nil
         connectId = nil

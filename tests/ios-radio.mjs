@@ -23,6 +23,7 @@ try {
     const errors = [], files = [], writes = [];
     let connections=0;
     let session, currentFile;
+    const mic=[];
     page.on('pageerror', e => errors.push(e.message));
     const notify = detail => page.evaluate(detail =>
       dispatchEvent(new CustomEvent('k10-ble', { detail })), { session, ...detail });
@@ -67,6 +68,7 @@ try {
           assert.equal(message.transport,serial?'serial':'ble');
         }
         assert.equal(message.session,session);
+        if (action.startsWith('mic-')) mic.push(action);
         if (action === 'write') {
           const b = Buffer.from(data,'base64');
           writes.push(b);
@@ -102,12 +104,25 @@ try {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
       if (process.env.K10_SCREENSHOTS)
         await page.screenshot({path:resolve(process.env.K10_SCREENSHOTS,'ios-'+variant+'.png')});
-      await page.click('#handset summary');
+      await page.click('[data-page=mirror]');
       const talk=page.locator('#keypad [data-key="18"]');
       await page.waitForFunction(()=>!document.querySelector('#keypad [data-key="18"]').disabled);
       const hasHeader=()=>page.locator('#screen').evaluate(c=>[[0,96],[110,18]].every(([x,w])=>
         c.getContext('2d').getImageData(x,0,w,8).data.some((v,i)=>i%4===0 && v<40)));
       assert.ok(await hasHeader(),'status bar and battery');
+      await page.check('#phone-audio');
+      await page.waitForFunction(()=>document.querySelector('#mirror-audio-note').textContent.includes('等待信号'));
+      await board.send('audio-open');
+      await board.send('phone-muted');
+      await board.send('audio-next');
+      await page.waitForFunction(()=>document.querySelector('#mirror-audio-note').textContent.includes('正在收听'));
+      await board.send('audio-close');
+      await page.waitForFunction(()=>document.querySelector('#mirror-audio-note').textContent.includes('等待信号'));
+      await page.uncheck('#phone-audio');
+      await page.waitForFunction(()=>!document.querySelector('#phone-audio').disabled);
+      await page.check('#wired-mic');
+      await page.waitForFunction(()=>document.querySelector('#wired-note').textContent.includes('按住 PTT'));
+      assert.equal(await page.isDisabled('#phone-audio'),true);
       await talk.scrollIntoViewIfNeeded();
       if(process.env.K10_SCREENSHOTS) await page.screenshot({path:resolve(process.env.K10_SCREENSHOTS,'ios-panel-'+width+'.png')});
       const box=await talk.boundingBox();
@@ -122,9 +137,10 @@ try {
         await page.waitForTimeout(300);
       await board.send('ticks 30');
         await board.send('ptt-released');
+        assert.deepEqual(mic,['mic-authorize','mic-start','mic-gate','mic-stop']);
         await page.waitForFunction(()=>document.querySelector('#keypad').dataset.tx==='false');
       } finally {clearInterval(clock);}
-      await page.click('#handset summary');
+      await page.click('[data-page=radio]');
       await page.waitForTimeout(300);
       await board.send('ticks 30');
       for (const side of ['b','a']) {
@@ -245,7 +261,7 @@ async function checkLayout(page) {
   const stats=[];
   for(const [w,h] of dimensions){
     await page.setViewportSize({width:w,height:h});
-    for(const name of ['radio','channels','edit','reports','settings','satellite','media']){
+    for(const name of ['radio','mirror','channels','edit','reports','settings','satellite','media']){
       if(name==='edit') await page.click('#channel-rows button');
       else await page.click('[data-page='+name+']');
       if(name==='reports') await page.evaluate(()=>document.querySelector('#network-form').parentElement.open=true);

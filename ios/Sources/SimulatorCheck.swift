@@ -13,7 +13,7 @@ extension PhoneBridge {
             let base = docs.appendingPathComponent("UI",isDirectory:true)
             do {
                 try FileManager.default.createDirectory(at:base, withIntermediateDirectories:true)
-                for name in ["radio","media","channels","reports","satellite","settings"] {
+                for name in ["radio","mirror","media","channels","reports","satellite","settings"] {
                     let js = """
                     const b = document.querySelector('[data-page="'+name+'"]');
                     if (!b || typeof window.sstv?.PhoneDecoder !== 'function') throw Error('Missing bundle');

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
+import {bindWiredMic} from './protocol/wired-mic.mjs';
+import {bindMirrorAudio} from './protocol/mirror-audio.mjs';
 import {Handset} from './protocol/panel.mjs';
 
 export function bindHandset(el, status, live) {
-  const box=el('handset'), display=el('screen'), note=el('screen-note'), keys=el('keypad');
+  const retry=el('mirror-retry'), display=el('screen'), note=el('screen-note'), keys=el('keypad');
   const ctx=display.getContext('2d'), image=ctx.createImageData(128,64);
+  const monitor=bindMirrorAudio(el('phone-audio'),el('mirror-audio-note'));
   let session, panel, pressed, leaving;
+  const visible=()=>document.body.dataset.page==='mirror' && !document.hidden;
   const say=(text,error)=>status(note,text,error);
   const controls=[
     [20,'A/B'],[21,'V/M'],[22,'BAND'],[19,'侧键 3'],
@@ -22,8 +26,14 @@ export function bindHandset(el, status, live) {
     ctx.putImageData(image,0,0);
     for(const key of keys.children)key.disabled=!panel?.ready || (key.dataset.key==='18' && !panel.canTalk);
     if(panel){
+      if (panel.ready && !retry.hidden) {
+        monitor.bind(session);
+        bindWiredMic(el('wired-mic'),el('wired-note'),el('phone-audio'),panel);
+        retry.hidden=true;
+      }
       keys.dataset.tx=String(panel.held && panel.talking);
-      say(panel.notice || (panel.held ? panel.talking?'正在发射，请对手台麦克风讲话':'等待手台确认…':'按住 PTT 讲话，松开结束。'),Boolean(panel.notice));
+      const mic=panel.mic?.enabled?'手机':'手台';
+      say(panel.notice || (panel.held ? panel.talking?'正在发射，请对'+mic+'麦克风讲话':'等待手台确认…':'按住 PTT 讲话，松开结束。'),Boolean(panel.notice));
     }
   };
   function release(event,cancelled=true) {
@@ -62,32 +72,44 @@ export function bindHandset(el, status, live) {
       for(let n=0;n<20 && !owner.closed && old.pendingUp;n++)await new Promise(r=>setTimeout(r,40));
       old.stopPanel();
       if(panel===old)panel=null;
+      await monitor.stop();
       owner.panelActive=false;
+      retry.hidden=false;
+      retry.disabled=false;
       for(const key of keys.children)key.disabled=true;
       if(owner===session && !owner.closed)void live.refresh();
     })().finally(()=>{leaving=null});
     return leaving;
   }
-  box.ontoggle=async()=>{
-    if(!box.open){await stop();return;}
+  async function show(){
     if(leaving)await leaving;
-    if(!box.open || panel)return;
-    if(!session?.live || !live.safeToEdit() || session.configBusy) {
-      say('请先退出收音、短波、调频或设置读写，重新展开面板。',true);return;
+    if(!visible() || panel)return;
+    retry.hidden=false;
+    retry.disabled=false;
+    retry.textContent=session?.identity?'重新读屏':'连接手台';
+    if(!session?.identity){say('请在电台页选择 USB 或蓝牙连接。');return;}
+    if(!session.live || !live.safeToEdit() || session.configBusy){
+      say('请等待实时状态，或先结束调频、收音、短波和设置读写。',true);return;
     }
     session.panelActive=true;
+    retry.disabled=true;
     const current=panel=new Handset(session,render,say);
     say('正在读取屏幕…');
     try{await current.run();}
     catch(error){if(current===panel){say(error.message,true);await stop();}}
-  };
-  function hide(){release();box.open=false;return stop()}
-  addEventListener('k10-page',e=>{if(e.detail!=='radio')void hide()});
+  }
+  retry.onclick=()=>session?.identity?void show():document.querySelector('[data-page=radio]').click();
+  addEventListener('k10-page',e=>{if(e.detail==='mirror')void show();else void stop()});
   addEventListener('blur',()=>release());
-  addEventListener('k10-background',()=>void hide());
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)void hide()});
+  addEventListener('k10-background',()=>void stop());
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)void stop();else void show()});
   return {
-    bind(next){ if(session!==next){void hide();session=next;ctx.clearRect(0,0,128,64);} },
-    shutdown:hide
+    bind(next){
+      if(session===next)return;
+      void stop(); session=next;
+      ctx.clearRect(0,0,128,64);
+      if(visible())void show();
+    },
+    shutdown:stop
   };
 }

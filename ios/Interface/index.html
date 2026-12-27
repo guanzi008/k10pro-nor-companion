@@ -13,12 +13,13 @@
   <header class="top">
     <div class="wrap masthead">
       <strong class="brand">K10 Pro <span>工作台</span></strong>
-      <a class="source" href="https://github.com/guanzi008/k10pro-nor-companion" target="_blank" rel="noopener">v0.5.0 ↗</a>
+      <a class="source" href="https://github.com/guanzi008/k10pro-nor-companion" target="_blank" rel="noopener">v0.6.0 ↗</a>
     </div>
   </header>
   <main class="wrap">
     <nav class="radio-nav" aria-label="对讲机功能">
       <button data-page="radio" aria-pressed="true">电台</button>
+      <button data-page="mirror">镜像</button>
       <button data-page="media">录音</button>
       <button data-page="channels">信道</button>
       <button data-page="reports">报文</button>
@@ -68,14 +69,6 @@
             <div class="buttons span-all"><button type="submit">临时调频</button>
               <button id="restore-tune" class="secondary" type="button" disabled>恢复机身设置</button></div>
           </form>
-          <details class="subpanel" id="handset">
-            <summary>机身屏幕与按键</summary>
-            <div class="remote-body">
-              <div><canvas width="128" height="64" id="screen" aria-label="手台实时屏幕"></canvas>
-              <p class="hint" id="screen-note" role="status"></p></div>
-              <div id="keypad"></div>
-            </div>
-          </details>
           <details class="subpanel" id="audio-panel" open>
             <summary>接收音频</summary>
             <p class="hint" id="audio-note">选择原厂 APRS 上报模式后可开启。</p>
@@ -112,6 +105,19 @@
             <p id="sw-note" class="hint" role="status">需要手台安装 Si4732。声音由机身扬声器播放。</p>
           </details>
         </div>
+      </section>
+      <section class="card" id="handset" data-view="mirror" aria-label="手台镜像">
+            <div class="remote-body">
+              <div><canvas width="128" height="64" id="screen" aria-label="手台实时屏幕"></canvas>
+              <p class="hint" id="screen-note" role="status">请先在电台页连接手台。</p>
+              <button type="button" id="mirror-retry">连接手台</button>
+              <label class="passive"><input id="phone-audio" type="checkbox" disabled>手机收听
+                <span class="hint" id="mirror-audio-note" role="status"></span></label>
+              <label class="passive"><input id="wired-mic" type="checkbox" disabled>手机麦克风
+                <span class="hint" id="wired-note" role="status">需接手台音频适配线</span></label>
+              </div>
+              <div id="keypad"></div>
+            </div>
       </section>
       <section class="card" id="sstv-card" data-view="media" aria-labelledby="sstv-title" hidden>
         <h2 id="sstv-title">SSTV 图像</h2>

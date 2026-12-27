@@ -18,8 +18,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.guanzi008.k10companion
-        MARKETING_VERSION: '0.5.0'
-        CURRENT_PROJECT_VERSION: 17
+        MARKETING_VERSION: '0.6.0'
+        CURRENT_PROJECT_VERSION: 18
         SWIFT_OBJC_BRIDGING_HEADER: Sources/RadioUSB.h
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: '1,2'
@@ -32,6 +32,7 @@ targets:
         CFBundleDevelopmentRegion: zh_CN
         NSBluetoothAlwaysUsageDescription: 连接 K10 Pro 手台，调频、收听和录音，接收 APRS 和 GPS 数据。
         NSLocationWhenInUseUsageDescription: 使用手机位置计算卫星过境、指向和台站距离，也可手动同步给手台。
+        NSMicrophoneUsageDescription: 开启有线送话后，按住镜像页的 PTT 使用手机麦克风，松开即停止。
         NSMotionUsageDescription: 使用手机姿态显示与卫星方向的偏差。
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
