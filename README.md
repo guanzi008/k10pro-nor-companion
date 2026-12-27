@@ -1,6 +1,6 @@
 # K10 Pro 工作台
 
-[打开网页版](https://guanzi008.github.io/k10pro-nor-companion/) · [Android APK](https://github.com/guanzi008/k10pro-nor-companion/releases/latest) · [iOS IPA（需自签）](https://github.com/guanzi008/k10pro-nor-companion/releases/tag/ios-v0.4.1) · [Farad fork](https://github.com/guanzi008/farad/tree/k10pro-companion)
+[打开网页版](https://guanzi008.github.io/k10pro-nor-companion/) · [Android APK](https://github.com/guanzi008/k10pro-nor-companion/releases/latest) · [iOS IPA（需自签）](https://github.com/guanzi008/k10pro-nor-companion/releases/tag/ios-v0.5.0) · [Farad fork](https://github.com/guanzi008/farad/tree/k10pro-companion)
 
 网页只有一台 UV-K10 Pro。打开时自动进入仿真，选择 **USB 真机** 或 **蓝牙真机** 后，屏幕显示手台返回的 128 × 64 点阵，键盘操作交给手台处理。
 
@@ -8,12 +8,14 @@ Android 版沿用 K10 BLE Plus v1.3.6 的原生界面。底栏从左到右是地
 
 安装配套固件时，在插件中心选择「8.01.53 工作台标准版」或「8.01.53 工作台数字直输版」。刷好后正常开机，点「连接手台」补装 NOR 资源。 [配套固件安装页](https://k10.mm.md/?edition=workbench#firmware)
 
+频道名称按 16 字节 GB2312 读取，可用 8 个汉字、16 个英文字符或等长混排。频道列表、编辑器和 CSV 使用完整记录。A/B 实时状态仅带 10 字节名称前缀，空闲时会补读并缓存完整名称，收音期间不会为此暂停采集。
+
 ## 连接真机
 
 1. 升级时请覆盖安装新版工作台固件，再正常开机补装资源。插件中心显示资源就绪后，点 **断开并打开工作台**，网页会先释放串口。
 2. 用桌面 Chrome 或 Edge 打开工作台。点 **USB 真机** 选择串口，或打开机身蓝牙，点 **蓝牙真机** 选择设备。使用蓝牙时，先断开占用手台的其他应用。
 3. 收到首屏后可点按、长按机身按键，也可用电脑键盘。长按 8 后松开可打开应用列表，按 MENU 启动，EXIT 返回。回到主屏，按住网页左侧 **PTT**，看到「发射中」后对着手台麦克风讲话，松开结束。页面失焦会松键，断线后手台会自动释放远程 PTT。电源键只能在机身操作。点 **断开** 结束连接，点 **仿真** 重新运行本地模拟器。
-4. Android 0.4.1 在电台页显示手台电量和电压。点 A 或 B 的频率行切换主侧，手台确认后高亮。需要查看完整设置时，在设置页手动读取。App 会在没有收到有效回复时重复握手，最多尝试三次。首次读取实时状态最多尝试两次。信道写入不会自动重发。
+4. Android 0.5.0 在电台页显示手台电量和电压。点 A 或 B 的频率行切换主侧，手台确认后高亮。需要查看完整设置时，在设置页手动读取。App 会在没有收到有效回复时重复握手，最多尝试三次。首次读取实时状态最多尝试两次。信道写入不会自动重发。
 5. 如果没有收到完整状态，电台页会单独读取两侧实时频率。若仅能读到上次保存的信道或 VFO，会标注 **已保存频率**。点刷新可重新请求实时数据，收到完整状态后自动恢复调频。
 
 ### Android 通过 USB 连接
@@ -80,15 +82,16 @@ Android 8.0 及以上支持安装，包名为 `io.github.guanzi008.k10companion`
 
 ### iPhone 和 iPad
 
-[下载 iOS 0.4.1 未签名 IPA](https://github.com/guanzi008/k10pro-nor-companion/releases/download/ios-v0.4.1/K10Pro-Companion-0.4.1-unsigned.ipa)。适用于 iOS / iPadOS 16 及以上的 ARM64 设备，安装前须签名。可用 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入，也可在 Xcode 中选择[自己的签名团队](https://developer.apple.com/help/account/basics/about-your-developer-account)安装。
+[下载 iOS 0.5.0 未签名 IPA](https://github.com/guanzi008/k10pro-nor-companion/releases/download/ios-v0.5.0/K10Pro-Companion-0.5.0-unsigned.ipa)。适用于 iOS / iPadOS 16 及以上的 ARM64 设备，安装前须签名。可用 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入，也可在 Xcode 中选择[自己的签名团队](https://developer.apple.com/help/account/basics/about-your-developer-account)安装。
 
-1. 开启手台蓝牙，允许工作台访问蓝牙。点「选择手台」，选对应的 UV-K10Pro。
-2. 按手台设置选择原厂 APRS、KISS 或 GPS 上报。使用调频和收音时保持「仅接收上报」关闭。
-3. 开启接收音频后，保持 App 在前台。随静噪录音默认开启。可在「文件」中找到 K10 Pro 工作台 › 录音。移除最近记录不会删除目录内的 WAV。
+1. 蓝牙连接时，在「电台」页选择手台上报模式，点「蓝牙」，允许访问后选择对应的 UV-K10Pro。使用调频或录音时保持「仅接收上报」关闭。应用在意外断开时会尝试重连上次选择的手台，手动断开后停止重连。
+2. USB 连接时用数据线直连手台，点「USB」。程序按 VID `36B7`、PID `0001` 查找串口或 IOKit 接口，核对 CDC 端点和固件握手。无需电脑或网络中转。普通 iPhone 未必能提供这些接口，单独重新签名无法保证 USB 可用。参见 [Apple 对 iPhone 和 iPad 驱动支持的说明](https://developer.apple.com/forums/thread/778069)。
+3. 点 A 或 B 行切换主侧。调频和按键面板分开使用，先恢复机身设置或关闭收音，再展开「机身屏幕与按键」。按住 PTT 后，看到发射提示再对手台麦克风讲话。
+4. 开启收音后让应用保持前台。蓝牙按链路能力选择 241 或 177 字节，USB 使用 177 字节。录音保存为 8 kHz PCM WAV。在「电台」勾选 SSTV 接收，到「录音」看进度、从 WAV 解码和导出 PNG。「文件」里的工作台目录保存录音和 SSTV 图像，移除界面上的最近记录不会删除文件。
+5. 信道页支持扫描 1–999 槽、筛选、新建、逐条写入回读和 CSV 导出。「设置」可调整双守听、按键音、尾音消除、GPS 和两行开机文字，也可备份校准数据、同步时间和位置、导入机身 APRS 历史。
+6. 「报文」显示 APRS 和 GPS 记录，支持台站地图。APRS-IS 只在手动订阅时发送呼号和中心坐标，不上传手台报文。「卫星」可使用手机位置、手台 GPS 或手填位置计算过境。点「手机指向」，选择屏幕上沿或手机背面，并按提示调整方向。
 
-iOS 版支持蓝牙调频、A/B 频率和电压显示、信道读写、卫星过境、Si4732 控制和 8 kHz 录音。使用 177 字节音频帧，支持新版工作台的上报暂停和恢复。USB 和 SSTV 解码目前仅在 Android 版提供。
-
-在装好 Xcode、XcodeGen 和 Node.js 的 Mac 上运行 `bash scripts/build-ipa.sh` 可生成并验证真机包，输出到 `ios/.build/dist/`。使用 Xcode 直接安装可执行以下命令。
+在装好 Xcode、XcodeGen、JDK 17 和 Node.js 的 Mac 上运行 `bash scripts/build-ipa.sh` 可生成并验证真机包，输出到 `ios/.build/dist/`。使用 Xcode 直接安装可执行以下命令。
 
 ```sh
 bash scripts/build-ios-site.sh
@@ -99,7 +102,8 @@ open ios/K10ProCompanion.xcodeproj
 ## 开发
 
 - `web/protocol/` 有 USB、BLE 和手机桥接接口，协议见 [protocol.md](protocol.md)。
-- `node tests/ios-radio.mjs <仿真 Python> <归档目录>` 使用 Playwright 回放手机界面、模拟的 WebKit 消息和两版 ARM 固件。运行前先执行 `bash scripts/build-ios-site.sh`，也可将 `K10_SITE` 设为解包后应用内的 Site 目录。
+- `bash scripts/build-ios-site.sh` 编译与 Android 共用的 SSTV 解码器和 iOS 客户端。使用 `node tests/ios-sstv.mjs` 回放 Android 测试生成的 6 组固件样本，用 `node tests/ios-delivery.mjs <仿真 Python> <归档目录>` 检查短帧切换和实时图像。另可运行 `cc -Wall -Werror tests/ios-usb.c -o /tmp/check-usb && /tmp/check-usb` 测试 USB 端点模型。
+- `K10_LAYOUT=1 node tests/ios-radio.mjs <仿真 Python> <归档目录>` 使用 Playwright 回放手机界面、模拟的 WebKit 消息和两版 ARM 固件。运行前先执行 `bash scripts/build-ios-site.sh`，也可将 `K10_SITE` 设为解包后应用内的 Site 目录。
 - `web/sim/` 有网页按键面板和 Farad worker。部署后执行 `node tests/web-sim.test.mjs web`，检查固件启动与按键响应。
 - `node --test tests/protocol.test.mjs tests/audio-orbit.test.mjs` 核对信道格式、APRS/NMEA、ADPCM、WAV 和过境计算。
 - `node tests/arm-serial.mjs <仿真 Python> <8.01.49 归档目录>` 从两份本地 8.01.53 应用映像回放 USB 握手和读取信道。
