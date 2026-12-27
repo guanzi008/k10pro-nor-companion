@@ -1,6 +1,6 @@
 # K10 Pro 工作台
 
-[打开网页版](https://guanzi008.github.io/k10pro-nor-companion/) · [Android APK](https://github.com/guanzi008/k10pro-nor-companion/releases/latest) · [Farad fork](https://github.com/guanzi008/farad/tree/k10pro-companion)
+[打开网页版](https://guanzi008.github.io/k10pro-nor-companion/) · [Android APK](https://github.com/guanzi008/k10pro-nor-companion/releases/latest) · [iOS IPA（需自签）](https://github.com/guanzi008/k10pro-nor-companion/releases/tag/ios-v0.4.1) · [Farad fork](https://github.com/guanzi008/farad/tree/k10pro-companion)
 
 网页只有一台 UV-K10 Pro。打开时自动进入仿真，选择 **USB 真机** 或 **蓝牙真机** 后，屏幕显示手台返回的 128 × 64 点阵，键盘操作交给手台处理。
 
@@ -78,7 +78,17 @@ python3 -m http.server 8080 --directory web
 
 Android 8.0 及以上支持安装，包名为 `io.github.guanzi008.k10companion`。GitHub Release 的 APK 沿用本项目已有签名，可覆盖更新工作台 App。自行构建的调试 APK 使用本机签名。
 
-在装好 Xcode 与 XcodeGen 的 Mac 上构建 iPhone 版。最低 iOS 16。真机安装时在 Xcode 指定签名团队。
+### iPhone 和 iPad
+
+[下载 iOS 0.4.1 未签名 IPA](https://github.com/guanzi008/k10pro-nor-companion/releases/download/ios-v0.4.1/K10Pro-Companion-0.4.1-unsigned.ipa)。适用于 iOS / iPadOS 16 及以上的 ARM64 设备，安装前须签名。可用 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入，也可在 Xcode 中选择[自己的签名团队](https://developer.apple.com/help/account/basics/about-your-developer-account)安装。
+
+1. 开启手台蓝牙，允许工作台访问蓝牙。点「选择手台」，选对应的 UV-K10Pro。
+2. 按手台设置选择原厂 APRS、KISS 或 GPS 上报。使用调频和收音时保持「仅接收上报」关闭。
+3. 开启接收音频后，保持 App 在前台。随静噪录音默认开启。可在「文件」中找到 K10 Pro 工作台 › 录音。移除最近记录不会删除目录内的 WAV。
+
+iOS 版支持蓝牙调频、A/B 频率和电压显示、信道读写、卫星过境、Si4732 控制和 8 kHz 录音。使用 177 字节音频帧，支持新版工作台的上报暂停和恢复。USB 和 SSTV 解码目前仅在 Android 版提供。
+
+在装好 Xcode、XcodeGen 和 Node.js 的 Mac 上运行 `bash scripts/build-ipa.sh` 可生成并验证真机包，输出到 `ios/.build/dist/`。使用 Xcode 直接安装可执行以下命令。
 
 ```sh
 bash scripts/build-ios-site.sh
@@ -89,6 +99,7 @@ open ios/K10ProCompanion.xcodeproj
 ## 开发
 
 - `web/protocol/` 有 USB、BLE 和手机桥接接口，协议见 [protocol.md](protocol.md)。
+- `node tests/ios-radio.mjs <仿真 Python> <归档目录>` 使用 Playwright 回放手机界面、模拟的 WebKit 消息和两版 ARM 固件。运行前先执行 `bash scripts/build-ios-site.sh`，也可将 `K10_SITE` 设为解包后应用内的 Site 目录。
 - `web/sim/` 有网页按键面板和 Farad worker。部署后执行 `node tests/web-sim.test.mjs web`，检查固件启动与按键响应。
 - `node --test tests/protocol.test.mjs tests/audio-orbit.test.mjs` 核对信道格式、APRS/NMEA、ADPCM、WAV 和过境计算。
 - `node tests/arm-serial.mjs <仿真 Python> <8.01.49 归档目录>` 从两份本地 8.01.53 应用映像回放 USB 握手和读取信道。
