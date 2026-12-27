@@ -9,7 +9,7 @@ on:
         description: macOS runner for the iPhone build
         type: choice
         options: [macos-26, macos-15, macos-15-intel, macos-26-intel]
-        default: macos-26
+        default: macos-15-intel
 
 permissions:
   contents: read
@@ -29,10 +29,16 @@ jobs:
           name: K10Pro-Companion-Android
           path: android/app/build/outputs/apk/debug/app-debug.apk
   ios:
-    runs-on: ${{ inputs.macos || 'macos-26' }}
+    runs-on: ${{ inputs.macos || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen
+      - name: Install XcodeGen 2.49.1
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fLsS --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - run: bash scripts/build-ipa.sh
       - uses: actions/upload-artifact@v4
         with:
