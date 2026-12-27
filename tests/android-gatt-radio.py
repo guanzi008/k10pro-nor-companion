@@ -167,8 +167,10 @@ def check_audio(android, start_stream, retune=False):
 def exercise(android, apk, address, variant, mtu, write_without_response, missing_hello, saved_only, compact_only, audio, retune):
     android.run("shell", "am", "force-stop", PACKAGE)
     android.run("install", "-r", "-g", str(apk))
+    android.run("shell","cmd","locale","set-app-locales",PACKAGE,"--user","0","--locales","en-US")
     android.run("shell", "am", "start", "-W", "-n", ACTIVITY)
     try:
+        android.tap("实时电台")
         android.tap("BLE")
         # Scan for this variant if the app has not already reconnected to it.
         identity = f"8.01.53 · ATT MTU {mtu} · {mtu - 3} B"
@@ -203,12 +205,13 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         print("Battery 7.60 V", flush=True)
         if options.mirror:
             android.tap("镜像")
-            android.find("按住 PTT，对着手台麦克风讲话")
+            android.find("帧/秒",contains=True)
             android.find("MENU")
-            android.find("PTT · 按住讲话")
+            android.find("PTT")
             if options.shots:
                 options.shots.mkdir(exist_ok=True,parents=True)
                 (options.shots/"mirror.png").write_bytes(android.run("exec-out","screencap","-p"))
+            android.run("shell","input","swipe","520","2030","520","780","400")
             node = android.find("手机收听")
             y0,y1 = map(int,re.findall(r"\d+",node.get("bounds"))[1::2])
             width = int(android.run("shell","wm","size").decode().splitlines()[-1].split(": ")[1].split("x")[0])
@@ -221,7 +224,8 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             audio()
             assert finished.wait(35), "missing audio frames"
             if options.shots: (options.shots/"listen.png").write_bytes(android.run("exec-out","screencap","-p"))
-            android.tap("‹ 电台")
+            android.run("shell","input","swipe","520","800","520","2030","400")
+            android.tap("实时电台")
             check_display(android)
             print("Android mirror and speaker switch OK",flush=True)
             return
@@ -230,7 +234,7 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         if audio:
             check_audio(android, audio, retune)
             return
-        android.tap("Channels")
+        android.tap("信道")
         android.tap("64")
         android.tap("Read Radio")
         android.find("已读到 ", prefix=True)
@@ -248,7 +252,8 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.find("已读到 ", prefix=True)
         android.find(name)
         print(f"{variant}: Chinese channel received, edit saved and read back", flush=True)
-        android.tap("Radio")
+        android.tap("镜像")
+        android.tap("实时电台")
         android.tap("BLE")
         android.tap("Disconnect")
         android.find("Not Connected")
@@ -257,7 +262,7 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.find("工作台实时状态已同步", timeout=38, contains=True)
         android.tap("Done & Return")
         check_display(android)
-        android.tap("Channels")
+        android.tap("信道")
         android.tap("Read Radio")
         android.find("已读到 ", prefix=True)
         android.find(name)
