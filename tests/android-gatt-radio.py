@@ -121,13 +121,16 @@ def check_audio(android, start_stream, retune=False):
             android.run("shell","input","swipe","520","1550","520","990","680")
             step = android.find("+12.5 kHz",timeout=3)
         x,y,r,b = map(int,re.findall(r"\d+",step.get("bounds")))
-    if ROBOT is not None:
-        def picture_count():
-            android.run("shell","uiautomator","dump",UI_DUMP)
-            tree = ElementTree.fromstring(android.run("exec-out","cat",UI_DUMP))
-            text = " ".join(n.get("text","") for n in tree.iter("node"))
-            return int(m.group(1)) if (m := re.search(r"(\d+) SSTV",text)) else 0
-        prior = picture_count()
+    def media_counts():
+        android.run("shell","uiautomator","dump",UI_DUMP)
+        tree = ElementTree.fromstring(android.run("exec-out","cat",UI_DUMP))
+        text = " ".join(n.get("text","") for n in tree.iter("node"))
+        def count(label):
+            match = re.search(r"(\d+) " + label, text)
+            return int(match.group(1)) if match else 0
+        return count("recordings"), count("SSTV")
+    if not retune:
+        recorded, prior = media_counts()
     start_stream()
     if ROBOT is not None:
         line = android.find("SSTV · Robot 36",timeout=25,prefix=True)
@@ -145,7 +148,7 @@ def check_audio(android, start_stream, retune=False):
     android.find(f"监听 {AUDIO_FRAMES * FRAME_MS // 1000} 秒", timeout=6, contains=True)
     if ROBOT is not None:
         android.find(f"{prior+1} SSTV",timeout=12,contains=True)
-        assert picture_count() == prior+1
+        assert media_counts()[1] == prior+1
         print("Robot 36 saved in live SSTV gallery",flush=True)
     android.run("shell","input","swipe","525","650","525","1880","450")
     android.find("7.60 V")
@@ -154,6 +157,9 @@ def check_audio(android, start_stream, retune=False):
     android.run("shell","input","swipe","525","1850","525","700","400")
     toggle("Receive Audio", False)
     android.find("Off", timeout=8)
+    if not retune:
+        android.find(f"{recorded+1} recordings",timeout=10,contains=True)
+        print("Saved new recording", recorded+1, flush=True)
 
 
 def exercise(android, apk, address, variant, mtu, write_without_response, missing_hello, saved_only, compact_only, audio, retune):
@@ -229,14 +235,16 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         android.run("shell", "am", "force-stop", PACKAGE)
 
 
-async def serve(radio, board, incoming, notify, payload, missing_hello, missing_status, saved_only, audio, outage, retune):
+async def serve(radio, board, incoming, notify, payload, missing_hello, missing_status, saved_only, audio, outage, retune, drop_long, drop_audio_ack):
     count = 0
     tuned = False
     until = None
+    recovering = False
     while True:
         request, link = await incoming.get()
         if request == "audio-next" and ROBOT is not None:
-            reply = ROBOT[count*241:(count+1)*241].hex().encode()
+            size = 177 if drop_long else 241
+            reply = ROBOT[count*size:(count+1)*size].hex().encode()
         else:
             board.stdin.write((request + "\n").encode())
             await board.stdin.drain()
@@ -266,6 +274,11 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
             print("Dropping first HELLO response", flush=True)
             missing_hello = False
             continue
+        if drop_audio_ack and request.startswith("abcd0600e007020001"):
+            assert reply.startswith(b"abcd1000e1070c000001")
+            print("Dropped 07E1 start reply",flush=True)
+            drop_audio_ack = False
+            continue
         if outage and reply[8:12] in (b"b107",b"db07",b"d002",b"d202"):
             if until is None:
                 until = time.monotonic() + 17
@@ -290,7 +303,25 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
                 for start in range(0,len(frame),payload):
                     await radio.notify_subscriber(link, notify, frame[start:start + payload])
                 offset += length
-            if request == "audio-open":
+            if request == "audio-open" and drop_long:
+                # Lose every long notification but leave control traffic and
+                # squelch events intact. Advance the ARM counters, not a mock.
+                for n in range(8):
+                    board.stdin.write(b"audio-next\n")
+                    await board.stdin.drain()
+                    lost = bytes.fromhex((await board.stdout.readline()).decode())
+                    assert len(lost)==241 and lost[4:6]==b"\xe6\x07"
+                    if n in (1,3,7):
+                        await radio.notify_subscriber(link,notify,lost[:32])
+                print("Lost 8 x 241 B including 3 truncated notifications, carrier still open", flush=True)
+                recovering = True
+            elif recovering and request.startswith("abcd0600e00702000180"):
+                assert data[8:11] == bytes((0,1,1))
+                print("Android selected 177 B without interrupting capture",flush=True)
+                recovering = False
+                stream_start = asyncio.get_running_loop().time()
+                incoming.put_nowait(("audio-next",link))
+            elif request == "audio-open":
                 if ROBOT is not None:
                     board.stdin.write(b"audio-compact\n")
                     await board.stdin.drain()
@@ -302,7 +333,7 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
                 # Keep serving control reads between frames. A full-frame
                 # delay every fourth notification models BLE jitter.
                 assert len(data) == (241 if FRAME_MS == 70 else 177), len(data)
-                jitter = 0.006 if FRAME_MS == 70 else 0.035
+                jitter = 0.006 if ROBOT is not None or FRAME_MS == 70 else 0.035
                 when = stream_start + FRAME_MS / 1000 * count + (jitter if count % 4 == 1 else 0)
                 op = "audio-close" if count == AUDIO_FRAMES else "audio-next"
                 asyncio.get_running_loop().call_at(when, incoming.put_nowait, (op, link))
@@ -379,7 +410,8 @@ async def run(args):
             ])))
             bridge = asyncio.create_task(serve(radio, board, incoming, notify, payload, args.drop_first_hello,
                                                100 if args.saved_only or args.compact_only else args.drop_status,
-                                               args.saved_only, args.audio, args.outage, args.retune))
+                                               args.saved_only, args.audio, args.outage, args.retune, args.drop_long,
+                                               args.drop_audio_ack))
             test = asyncio.create_task(asyncio.to_thread(
                 exercise, android, args.apk, address, args.variant, args.mtu,
                 args.without_response, args.drop_first_hello, args.saved_only, args.compact_only, start_stream if args.audio else None, args.retune))
@@ -413,6 +445,8 @@ if __name__ == "__main__":
     parser.add_argument("--without-response", action="store_true")
     parser.add_argument("--stall-write", action="store_true")
     parser.add_argument("--stall-audio-poll", action="store_true")
+    parser.add_argument("--drop-long", action="store_true")
+    parser.add_argument("--drop-audio-ack", action="store_true")
     parser.add_argument("--preinstalled", action="store_true")
     parser.add_argument("--retune", action="store_true")
     parser.add_argument("--outage", action="store_true")
@@ -423,15 +457,17 @@ if __name__ == "__main__":
     mode.add_argument("--saved-only", action="store_true")
     mode.add_argument("--compact-only", action="store_true")
     mode.add_argument("--audio", action="store_true")
-    parser.add_argument("--robot36",type=Path,help="precomputed ARM 241-byte stream from test_audio_irq.py --compact")
+    parser.add_argument("--robot36",type=Path,help="ARM Robot 36 wire capture, 177 B for --drop-long, otherwise 241 B")
     options = parser.parse_args()
-    FRAME_MS = 70 if options.mtu == 247 else 40
+    if options.drop_long and (not options.audio or options.mtu != 247 or options.retune):
+        parser.error("--drop-long requires --audio at MTU 247 and a fixed carrier")
+    FRAME_MS = 70 if options.mtu == 247 and not options.drop_long else 40
     if options.robot36:
         if not options.audio or options.retune or options.mtu != 247:
             parser.error("--robot36 requires --audio, MTU 247 and a fixed carrier")
         ROBOT = options.robot36.read_bytes()
-        assert len(ROBOT)==532*241
-        AUDIO_FRAMES = 532
+        AUDIO_FRAMES = 930 if options.drop_long else 532
+        assert len(ROBOT)==AUDIO_FRAMES*(177 if options.drop_long else 241)
     if options.retune and not options.audio:
         parser.error("--retune requires --audio")
     if options.stall_audio_poll and not options.audio:

@@ -47,7 +47,7 @@ class AudioPassTest {
         val images = mutableListOf<SstvImage>()
         val decoder = SstvDecoder(K10AudioEngine.SAMPLE_RATE,SstvMode.satellite)
         decoder.onFinish = { images.add(it) }
-        val parser = K10Protocol.StreamParser()
+        val parser = K10Protocol.StreamParser(bleAudio = true)
         val audio = RadioPcm()
         var count = 0
         val stream = wire.readBytes()
