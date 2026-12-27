@@ -10,7 +10,8 @@ import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.pow
+import org.json.JSONArray
+import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -88,7 +89,7 @@ data class SatellitePass(
 }
 
 /**
- * Pure-Kotlin J2-perturbed Keplerian orbital propagator + CelesTrak TLE fetcher
+ * Near-Earth SGP4 propagation and cached TLE updates
  * for amateur radio LEO satellites (mirrors K10 BLE Plus catalog & pass prediction).
  */
 object SatelliteEngine {
@@ -112,27 +113,13 @@ object SatelliteEngine {
         AmateurSatellite("hc1px-sstv", 67279, "HC1PX (Galapagos-UTE)", "SSTV", 437.050, 0.0, null)
     )
 
-    private const val MU = 398600.4418 // km^3/s^2
     private const val RE = 6378.137 // WGS-84 equatorial radius km
-    private const val J2 = 1.08262668e-3
     private const val DEG2RAD = PI / 180.0
     private const val RAD2DEG = 180.0 / PI
 
-    private data class TleElements(
-        val epochJd: Double,
-        val incRad: Double,
-        val raanRad: Double,
-        val ecc: Double,
-        val argpRad: Double,
-        val meanAnomRad: Double,
-        val meanMotionRadS: Double,
-        val semiMajorKm: Double,
-        val raanDotRadS: Double,
-        val argpDotRadS: Double
-    )
-
-    private fun parseTle(line1: String, line2: String): TleElements? {
-        if (line1.length < 68 || line2.length < 68) return null
+    private fun parseTle(line1: String, line2: String): NearEarthOrbit? {
+        if (line1.length < 68 || line2.length < 68 || !line1.startsWith("1 ") ||
+            !line2.startsWith("2 ") || line1.substring(2,7) != line2.substring(2,7)) return null
         return try {
             val yr2 = line1.substring(18, 20).trim().toInt()
             val year = if (yr2 < 57) 2000 + yr2 else 1900 + yr2
@@ -145,13 +132,13 @@ object SatelliteEngine {
             val argp = line2.substring(34, 42).trim().toDouble() * DEG2RAD
             val ma = line2.substring(43, 51).trim().toDouble() * DEG2RAD
             val revPerDay = line2.substring(52, 63).trim().toDouble()
-            val nRadS = revPerDay * 2.0 * PI / 86400.0
-            val a = (MU / (nRadS * nRadS)).pow(1.0 / 3.0)
-            val p = a * (1.0 - ecc * ecc)
-            val factor = -1.5 * nRadS * J2 * (RE / p).pow(2)
-            val raanDot = factor * cos(inc)
-            val argpDot = 0.75 * nRadS * J2 * (RE / p).pow(2) * (5.0 * cos(inc).pow(2) - 1.0)
-            TleElements(epochJd, inc, raan, ecc, argp, ma, nRadS, a, raanDot, argpDot)
+            val bstar = line1.substring(53,61).replace(' ', '0')
+            val drag = (if (bstar.first() == '-') -1 else 1) *
+                ("0." + bstar.substring(1,6) + "e" + bstar.substring(6)).toDouble()
+            if (dayOfYear !in 1.0..<367.0 || ecc !in 0.0..<1.0 || inc !in 0.0..PI ||
+                !raan.isFinite() || !argp.isFinite() || !ma.isFinite() ||
+                revPerDay !in 6.4..17.0) return null
+            NearEarthOrbit(epochJd, inc, raan, ecc, argp, ma, revPerDay * 2 * PI / 1440, drag)
         } catch (_: Exception) {
             null
         }
@@ -166,6 +153,9 @@ object SatelliteEngine {
 
     private fun unixMsToJd(ms: Long): Double = ms / 86_400_000.0 + 2440587.5
 
+    fun tleEpochMs(sat: AmateurSatellite): Long? =
+        parseTle(sat.tle1, sat.tle2)?.let { ((it.epochJd-2440587.5)*86_400_000).roundToLong() }
+
     private fun gmstRad(jd: Double): Double {
         val t = (jd - 2451545.0) / 36525.0
         var gmstDeg = 280.46061837 + 360.98564736629 * (jd - 2451545.0) + 0.000387933 * t * t - t * t * t / 38710000.0
@@ -174,28 +164,8 @@ object SatelliteEngine {
         return gmstDeg * DEG2RAD
     }
 
-    private fun satEcefKm(el: TleElements, jd: Double): DoubleArray {
-        val dtSec = (jd - el.epochJd) * 86400.0
-        val m = (el.meanAnomRad + el.meanMotionRadS * dtSec) % (2.0 * PI)
-        var eAnom = m
-        repeat(6) {
-            eAnom -= (eAnom - el.ecc * sin(eAnom) - m) / (1.0 - el.ecc * cos(eAnom))
-        }
-        val cosE = cos(eAnom)
-        val sinE = sin(eAnom)
-        val trueAnom = atan2(sqrt(1.0 - el.ecc * el.ecc) * sinE, cosE - el.ecc)
-        val r = el.semiMajorKm * (1.0 - el.ecc * cosE)
-        val u = el.argpRad + el.argpDotRadS * dtSec + trueAnom
-        val raan = el.raanRad + el.raanDotRadS * dtSec
-
-        val cosU = cos(u); val sinU = sin(u)
-        val cosO = cos(raan); val sinO = sin(raan)
-        val cosI = cos(el.incRad); val sinI = sin(el.incRad)
-
-        val xEci = r * (cosO * cosU - sinO * sinU * cosI)
-        val yEci = r * (sinO * cosU + cosO * sinU * cosI)
-        val zEci = r * (sinU * sinI)
-
+    private fun satEcefKm(el: NearEarthOrbit, jd: Double): DoubleArray? {
+        val (xEci, yEci, zEci) = el.position(jd) ?: return null
         val gmst = gmstRad(jd)
         val cosG = cos(gmst); val sinG = sin(gmst)
         val xEcef = cosG * xEci + sinG * yEci
@@ -216,10 +186,10 @@ object SatelliteEngine {
         return doubleArrayOf(x, y, z)
     }
 
-    private fun computeLook(el: TleElements, ms: Long, obsLat: Double, obsLon: Double, altKm: Double = 0.05): SatelliteLookAngle {
+    private fun computeLook(el: NearEarthOrbit, ms: Long, obsLat: Double, obsLon: Double, altKm: Double = 0.05): SatelliteLookAngle? {
         val jd = unixMsToJd(ms)
-        val sat = satEcefKm(el, jd)
-        val satNext = satEcefKm(el, unixMsToJd(ms + 1000L))
+        val sat = satEcefKm(el, jd) ?: return null
+        val satNext = satEcefKm(el, unixMsToJd(ms + 1000L)) ?: return null
         val obs = observerEcefKm(obsLat, obsLon, altKm)
 
         val dx = sat[0] - obs[0]; val dy = sat[1] - obs[1]; val dz = sat[2] - obs[2]
@@ -265,7 +235,7 @@ object SatelliteEngine {
             val el = parseTle(sat.tle1, sat.tle2) ?: continue
             var t = start
             while (t <= end) {
-                val la = computeLook(el, t, obsLat, obsLon)
+                val la = computeLook(el, t, obsLat, obsLon) ?: break
                 if (la.elevationDeg >= 0.0) {
                     val pass = buildFullPass(sat, el, t, obsLat, obsLon)
                     if (pass != null) {
@@ -282,7 +252,7 @@ object SatelliteEngine {
 
     private fun buildFullPass(
         sat: AmateurSatellite,
-        el: TleElements,
+        el: NearEarthOrbit,
         seedMs: Long,
         obsLat: Double,
         obsLon: Double
@@ -291,16 +261,29 @@ object SatelliteEngine {
         var step = 10_000L
         while (step <= 1_800_000L) {
             val t = seedMs - step
-            if (computeLook(el, t, obsLat, obsLon).elevationDeg >= 0.0) aos = t else break
+            if ((computeLook(el, t, obsLat, obsLon)?.elevationDeg ?: return null) >= 0.0) aos = t else break
             step += 10_000L
         }
         var los = seedMs
         step = 10_000L
         while (step <= 1_800_000L) {
             val t = seedMs + step
-            if (computeLook(el, t, obsLat, obsLon).elevationDeg >= 0.0) los = t else break
+            if ((computeLook(el, t, obsLat, obsLon)?.elevationDeg ?: return null) >= 0.0) los = t else break
             step += 10_000L
         }
+        // Refine the horizon crossing between consecutive ten-second samples.
+        fun horizon(above: Long, below: Long): Long {
+            var high = above
+            var low = below
+            repeat(9) {
+                val mid = (high + low) / 2
+                if ((computeLook(el, mid, obsLat, obsLon)?.elevationDeg ?: -90.0) >= 0)
+                    high = mid else low = mid
+            }
+            return high
+        }
+        aos = horizon(aos, aos - 10_000)
+        los = horizon(los, los + 10_000)
         if (los <= aos) return null
 
         val pts = mutableListOf<SkyPoint>()
@@ -308,13 +291,14 @@ object SatelliteEngine {
         var tca = aos
         var sampleT = aos
         while (sampleT <= los) {
-            val la = computeLook(el, sampleT, obsLat, obsLon)
+            val la = computeLook(el, sampleT, obsLat, obsLon) ?: return null
             pts.add(SkyPoint(la.azimuthDeg, la.elevationDeg.coerceAtLeast(0.0)))
             if (la.elevationDeg > maxEl) {
                 maxEl = la.elevationDeg
                 tca = sampleT
             }
-            sampleT += 10_000L
+            if (sampleT == los) break
+            sampleT = minOf(sampleT + 5000L, los)
         }
         if (pts.size < 2) return null
         return SatellitePass(
@@ -329,28 +313,55 @@ object SatelliteEngine {
         )
     }
 
+    private fun download(url: String): String? {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8_000
+            readTimeout = 12_000
+            setRequestProperty("User-Agent", "K10Pro-Companion/0.3.9")
+        }
+        return try {
+            connection.inputStream.bufferedReader().use { it.readText() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: java.io.IOException) {
+            null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     suspend fun fetchTles(noradIds: Set<Int>): Map<Int, Pair<String, String>> = withContext(Dispatchers.IO) {
         val out = mutableMapOf<Int, Pair<String, String>>()
-        try {
-            val conn = (URL("https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=tle").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 20_000
-                setRequestProperty("User-Agent", "K10BlePlus-Android/1.0")
+        fun add(first: String, second: String) {
+            if (first.length < 69 || second.length < 69) return
+            val id = first.substring(2,7).trim().toIntOrNull() ?: return
+            if (id !in noradIds) return
+            for (line in listOf(first, second)) {
+                val sum = line.take(68).sumOf { it.digitToIntOrNull() ?: if (it == '-') 1 else 0 }
+                if (sum % 10 != line[68].digitToIntOrNull()) return
             }
-            val lines = conn.inputStream.bufferedReader().readLines().map { it.trim() }.filter { it.isNotEmpty() }
-            var i = 0
-            while (i + 1 < lines.size) {
-                if (lines[i].startsWith("1 ") && lines[i + 1].startsWith("2 ")) {
-                    val norad = lines[i].substring(2, 7).trim().toIntOrNull()
-                    if (norad != null && norad in noradIds) {
-                        out[norad] = lines[i] to lines[i + 1]
-                    }
-                    i += 2
-                } else {
-                    i += 1
+            val epoch = parseTle(first, second)?.epochJd ?: return
+            val old = out[id]
+            if (old == null || epoch > (parseTle(old.first,old.second)?.epochJd ?: 0.0)) out[id] = first to second
+        }
+        val text = download("https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=tle")
+        text?.lineSequence()?.zipWithNext()?.forEach { (a,b) ->
+            if (a.startsWith("1 ") && b.startsWith("2 ")) add(a,b)
+        }
+        val today = unixMsToJd(System.currentTimeMillis())
+        if (out.size < noradIds.size || out.values.any { (a,b) ->
+                today - (parseTle(a,b)?.epochJd ?: 0.0) > 2 }) {
+            val json = download("https://db.satnogs.org/api/tle/?format=json")
+            if (json != null) try {
+                val rows = JSONArray(json)
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    if (row.optInt("norad_cat_id") in noradIds)
+                        add(row.optString("tle1"), row.optString("tle2"))
                 }
+            } catch (_: org.json.JSONException) {
+                // Keep the validated CelesTrak entries on a partial update.
             }
-        } catch (_: Exception) {
         }
         out
     }
