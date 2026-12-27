@@ -87,6 +87,49 @@ def check_side(android, side, frequency):
             raise AssertionError([(n.get('class'),n.get('text')) for n in tree.iter('node') if n.get('text')])
 
 
+def check_sstv(android, start_stream):
+    android.tap("镜像")
+    android.tap("SSTV")
+    android.find("SSTV 慢扫描电视")
+    android.find("导入 WAV 解码")
+    def totals():
+        label = android.find("图片 ", prefix=True).get("text")
+        return tuple(map(int, re.findall(r"\d+", label)))
+    def toggle(on):
+        node = android.find("实时接收")
+        tree = ElementTree.fromstring(android.run("exec-out", "cat", UI_DUMP))
+        def center_y(n):
+            _, top, _, bottom = map(int, re.findall(r"\d+", n.get("bounds")))
+            return (top + bottom) // 2
+        switch = min((n for n in tree.iter("node") if n.get("checkable") == "true"),
+                     key=lambda n: abs(center_y(n) - center_y(node)))
+        if (switch.get("checked") == "true") != on:
+            left, top, right, bottom = map(int, re.findall(r"\d+", switch.get("bounds")))
+            assert top <= center_y(node) <= bottom
+            android.run("shell", "input", "tap", str((left+right)//2), str((top+bottom)//2))
+    def shot(name):
+        if options.shots:
+            options.shots.mkdir(exist_ok=True, parents=True)
+            (options.shots/(name+".png")).write_bytes(android.run("exec-out","screencap","-p"))
+    pics, recs = totals()
+    toggle(True)
+    android.find("等待 SSTV 图像信号", timeout=15)
+    start_stream()
+    android.find("Robot 36 · ", prefix=True, timeout=25)
+    android.find("Live SSTV", timeout=12)
+    shot("sstv-live")
+    print("Dedicated SSTV view: live Robot 36 preview", flush=True)
+    counter = android.find(f"接收 {AUDIO_FRAMES} 帧", timeout=100, prefix=True).get("text")
+    assert "丢失 0 帧" in counter and "播放异常" not in counter, counter
+    print(counter, flush=True)
+    android.find(f"图片 {pics+1} · 录音 ", prefix=True)
+    toggle(False)
+    android.find(f"图片 {pics+1} · 录音 {recs+1}")
+    android.find("SSTV_Robot36", prefix=True)
+    shot("sstv-gallery")
+    print("SSTV gallery and recording both incremented", flush=True)
+
+
 def check_audio(android, start_stream, retune=False):
     def toggle(label, target):
         android.run("shell","uiautomator","dump",UI_DUMP)
@@ -203,6 +246,21 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             android.find("A一二三四五六七B",contains=True)
             print("Live A/B 16-byte GB2312 names OK",flush=True)
         print("Battery 7.60 V", flush=True)
+        if options.sstv:
+            check_sstv(android, audio)
+            return
+        if options.usb_absent:
+            android.tap("槽位")
+            android.find("连接手台", contains=True)
+            android.tap("连接")
+            time.sleep(1)
+            if options.shots:
+                options.shots.mkdir(exist_ok=True, parents=True)
+                (options.shots/"usb-absent.png").write_bytes(android.run("exec-out","screencap","-p"))
+            android.find("未找到", timeout=5, contains=True)
+            android.find("已连接 · 蓝牙", timeout=4)
+            android.tap("关闭")
+            print("No USB radio: installer retained BLE connection", flush=True)
         if options.mirror:
             android.tap("镜像")
             android.find("帧/秒",contains=True)
@@ -460,6 +518,8 @@ async def run(args):
                 done, _ = await asyncio.wait((bridge, test), return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     task.result()
+                if args.usb_absent:
+                    assert len(active) == 1, "USB failure reconnected BLE"
                 if args.outage:
                     assert len(active) == 1, "unexpected reconnect during telemetry outage"
                     print("Telemetry restored on original GATT link",flush=True)
@@ -488,6 +548,8 @@ if __name__ == "__main__":
     parser.add_argument("--stall-audio-poll", action="store_true")
     parser.add_argument("--drop-long", action="store_true")
     parser.add_argument("--drop-audio-ack", action="store_true")
+    parser.add_argument("--sstv",action="store_true",help="test the dedicated SSTV screen with --robot36")
+    parser.add_argument("--usb-absent",action="store_true")
     parser.add_argument("--mirror",action="store_true")
     parser.add_argument("--shots",type=Path)
     parser.add_argument("--preinstalled", action="store_true")
@@ -503,6 +565,10 @@ if __name__ == "__main__":
     parser.add_argument("--long-name",action="store_true",help="exercise 16-byte GB2312 names on both live sides")
     parser.add_argument("--robot36",type=Path,help="ARM Robot 36 wire capture, 177 B for --drop-long, otherwise 241 B")
     options = parser.parse_args()
+    if options.sstv:
+        if not options.robot36 or options.mirror or options.saved_only or options.compact_only:
+            parser.error("--sstv requires --robot36 and a live radio")
+        options.audio = True
     if options.drop_long and (not options.audio or options.mtu != 247 or options.retune):
         parser.error("--drop-long requires --audio at MTU 247 and a fixed carrier")
     FRAME_MS = 70 if options.mtu == 247 and not options.drop_long else 40

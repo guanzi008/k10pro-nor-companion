@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { pcmBytes, waveFile } from '../web/core/audio.mjs';
+
+// Native Android builds use the system document picker. Keep the CDP route
+// for older WebView builds, and generate the same WAV for native UI tests.
+if (process.argv[2] === '--wav') {
+  assert(process.argv[3], 'Provide an output path for the Robot 36 sample');
+  await writeFile(process.argv[3], Buffer.from(await robot36().arrayBuffer()));
+  process.exit(0);
+}
 
 const { chromium } = process.env.K10_PLAYWRIGHT
   ? await import(pathToFileURL(process.env.K10_PLAYWRIGHT))
