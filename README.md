@@ -1,6 +1,6 @@
 # K10 Pro 工作台
 
-[打开网页版](https://guanzi008.github.io/k10pro-nor-companion/) · [Android APK](https://github.com/guanzi008/k10pro-nor-companion/releases/latest) · [iOS IPA（需自签）](https://github.com/guanzi008/k10pro-nor-companion/releases/tag/ios-v0.5.0) · [Farad fork](https://github.com/guanzi008/farad/tree/k10pro-companion)
+[打开网页版](https://guanzi008.github.io/k10pro-nor-companion/) · [Android APK](https://github.com/guanzi008/k10pro-nor-companion/releases/latest) · [iOS IPA（需自签）](https://github.com/guanzi008/k10pro-nor-companion/releases/tag/ios-v0.6.0) · [Farad fork](https://github.com/guanzi008/farad/tree/k10pro-companion)
 
 网页只有一台 UV-K10 Pro。打开时自动进入仿真，选择 **USB 真机** 或 **蓝牙真机** 后，屏幕显示手台返回的 128 × 64 点阵，键盘操作交给手台处理。
 
@@ -13,10 +13,20 @@ Android 版沿用 K10 BLE Plus v1.3.6 的原生界面。底栏从左到右是地
 ## 连接真机
 
 1. 升级时请覆盖安装新版工作台固件，再正常开机补装资源。插件中心显示资源就绪后，点 **断开并打开工作台**，网页会先释放串口。
-2. 用桌面 Chrome 或 Edge 打开工作台。点 **USB 真机** 选择串口，或打开机身蓝牙，点 **蓝牙真机** 选择设备。使用蓝牙时，先断开占用手台的其他应用。
+2. 用安卓 Chrome 或电脑 Chrome、Edge 打开工作台。点 **USB 真机** 选择手台或串口，或打开机身蓝牙，点 **蓝牙真机** 选择设备。使用蓝牙时，先断开占用手台的其他应用。
 3. 收到首屏后可点按、长按机身按键，也可用电脑键盘。长按 8 后松开可打开应用列表，按 MENU 启动，EXIT 返回。回到主屏，按住网页左侧 **PTT**，看到「发射中」后对着手台麦克风讲话，松开结束。页面失焦会松键，断线后手台会自动释放远程 PTT。电源键只能在机身操作。点 **断开** 结束连接，点 **仿真** 重新运行本地模拟器。
-4. Android 0.5.0 在电台页显示手台电量和电压。点 A 或 B 的频率行切换主侧，手台确认后高亮。需要查看完整设置时，在设置页手动读取。App 会在没有收到有效回复时重复握手，最多尝试三次。首次读取实时状态最多尝试两次。信道写入不会自动重发。
+4. Android 0.6.0 在电台页显示手台电量和电压。点 A 或 B 的频率行切换主侧，手台确认后高亮。需要查看完整设置时，在设置页手动读取。App 会在没有收到有效回复时重复握手，最多尝试三次。首次读取实时状态最多尝试两次。信道写入不会自动重发。
 5. 如果没有收到完整状态，电台页会单独读取两侧实时频率。若仅能读到上次保存的信道或 VFO，会标注 **已保存频率**。点刷新可重新请求实时数据，收到完整状态后自动恢复调频。
+
+### 手机镜像
+
+安卓手机用支持 OTG 的数据线直连手台，先关闭占用手台的串口应用。用 Chrome 打开网页版，点 **USB 真机**，选择 K10 Pro，并允许浏览器访问 USB。安卓优先用 WebUSB，电脑优先用 Web Serial。若系统不开放设备，请使用 Android App。iPhone 和 iPad 的 Safari 无法从网页连接 USB 手台，请使用 iOS App。
+
+在 Android App 点击 **电台 → 镜像**。在 iOS App 点击顶部的 **镜像**。镜像沿用当前 USB 或蓝牙连接。等待手台返回屏幕后，点按或长按相应的键。请先结束电台页的收音、临时调频和短波。
+
+- **手机收听** 需要升级到配套的 8.01.53 工作台主固件和 NOR 控制资源。打开后，接收语音由手机播放。关闭开关、退出镜像或连接失效时恢复机身接收音。手机收听与电台页的录音设置分开。
+- **按住 PTT** 默认使用手台麦克风。松开或离开页面结束通话。手机不需要麦克风权限就能操作机身 PTT。
+- **手机麦克风** 需要另接从手机有线音频输出到手台外接麦克风输入的专用适配线。仅接 USB 数据线或蓝牙时请保持关闭。选择有线送话前关闭手机收听，确认接好适配线，再允许麦克风权限。只有确认进入发射后才打开手机送话声音。浏览器必须能指定独立的音频输出。手机只能识别外接音频设备，不能判断线材另一端接的是手台还是耳机。该接法尚未做实物验证。
 
 ### Android 通过 USB 连接
 
@@ -82,11 +92,11 @@ Android 8.0 及以上支持安装，包名为 `io.github.guanzi008.k10companion`
 
 ### iPhone 和 iPad
 
-[下载 iOS 0.5.0 未签名 IPA](https://github.com/guanzi008/k10pro-nor-companion/releases/download/ios-v0.5.0/K10Pro-Companion-0.5.0-unsigned.ipa)。适用于 iOS / iPadOS 16 及以上的 ARM64 设备，安装前须签名。可用 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入，也可在 Xcode 中选择[自己的签名团队](https://developer.apple.com/help/account/basics/about-your-developer-account)安装。
+[下载 iOS 0.6.0 未签名 IPA](https://github.com/guanzi008/k10pro-nor-companion/releases/download/ios-v0.6.0/K10Pro-Companion-0.6.0-unsigned.ipa)。适用于 iOS / iPadOS 16 及以上的 ARM64 设备，安装前须签名。可用 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入，也可在 Xcode 中选择[自己的签名团队](https://developer.apple.com/help/account/basics/about-your-developer-account)安装。
 
 1. 蓝牙连接时，在「电台」页选择手台上报模式，点「蓝牙」，允许访问后选择对应的 UV-K10Pro。使用调频或录音时保持「仅接收上报」关闭。应用在意外断开时会尝试重连上次选择的手台，手动断开后停止重连。
 2. USB 连接时用数据线直连手台，点「USB」。程序按 VID `36B7`、PID `0001` 查找串口或 IOKit 接口，核对 CDC 端点和固件握手。无需电脑或网络中转。普通 iPhone 未必能提供这些接口，单独重新签名无法保证 USB 可用。参见 [Apple 对 iPhone 和 iPad 驱动支持的说明](https://developer.apple.com/forums/thread/778069)。
-3. 点 A 或 B 行切换主侧。调频和按键面板分开使用，先恢复机身设置或关闭收音，再展开「机身屏幕与按键」。按住 PTT 后，看到发射提示再对手台麦克风讲话。
+3. 点 A 或 B 行切换主侧。调频和按键面板分开使用，先恢复机身设置或关闭收音，再打开「镜像」。按住 PTT 后，看到发射提示再对手台麦克风讲话。
 4. 开启收音后让应用保持前台。蓝牙按链路能力选择 241 或 177 字节，USB 使用 177 字节。录音保存为 8 kHz PCM WAV。在「电台」勾选 SSTV 接收，到「录音」看进度、从 WAV 解码和导出 PNG。「文件」里的工作台目录保存录音和 SSTV 图像，移除界面上的最近记录不会删除文件。
 5. 信道页支持扫描 1–999 槽、筛选、新建、逐条写入回读和 CSV 导出。「设置」可调整双守听、按键音、尾音消除、GPS 和两行开机文字，也可备份校准数据、同步时间和位置、导入机身 APRS 历史。
 6. 「报文」显示 APRS 和 GPS 记录，支持台站地图。APRS-IS 只在手动订阅时发送呼号和中心坐标，不上传手台报文。「卫星」可使用手机位置、手台 GPS 或手填位置计算过境。点「手机指向」，选择屏幕上沿或手机背面，并按提示调整方向。
@@ -110,7 +120,7 @@ open ios/K10ProCompanion.xcodeproj
 - `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录>` 把客户端帧送入工作台固件的 BLE 串口接收环，核对调频恢复、写频回读、短波和 WAV。
 - `tests/browser-radio.mjs` 用 Playwright 将移动宽度下的页面连接到同一 ARM 仿真。可用 `K10_PLAYWRIGHT` 指定 Playwright 模块、`K10_CHROMIUM` 指定浏览器。
 - 设置 `K10_ARM_PY` 为包含 Unicorn 的 Python 路径、`K10_ARM_ARCHIVE` 为 8.01.49 仿真归档目录后运行 `testDebugUnitTest`。加上 `K10_ARM_INSTALL=1` 时，先回放两版 CPS 刷写、普通 USB 枚举与配套资源补装，再用同一块模拟板接收 Kotlin 客户端以 20 B 分段发送的真实帧。回复来自手台 UART，覆盖握手、断开重连、中文信道、GPS、调频、短波和 ADPCM。
-- `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录> --install` 运行相同的固件安装联测，用网页协议读写。 `node tests/browser-radio.mjs <仿真 Python> <归档目录> mainDirect --install` 进一步使用 Chromium 界面和模拟的 GATT 设备。加 `--serial` 改用模拟 USB 端点，检查接收中按下 PTT、原厂禁发和松开。蓝牙模式加 `--impaired` 可延后连接事件，丢弃两次屏幕摘要、截断整页回包并丢弃一次 PTT 回执。测试覆盖控制层和固件指令，实际蓝牙模块与手机射频链路需要真机验证。
+- `node tests/arm-ble.mjs <仿真 Python> <8.01.49 归档目录> --install` 运行相同的固件安装联测，用网页协议读写。 `node tests/browser-radio.mjs <仿真 Python> <归档目录> mainDirect --install` 进一步使用 Chromium 界面和模拟的 GATT 设备。加 `--serial` 改用模拟 USB 端点，加 `--webusb --touch --listen` 回放手机 USB 直连、静音、触屏和重连，检查接收中按下 PTT、原厂禁发和松开。蓝牙模式加 `--impaired` 可延后连接事件，丢弃两次屏幕摘要、截断整页回包并丢弃一次 PTT 回执。测试覆盖控制层和固件指令，实际蓝牙模块与手机射频链路需要真机验证。
 - Android 整机仿真使用英文界面的 Android Emulator。启动时加 `-netsim-args "--hci-port=22378 --no-test-beacons"`，开启模拟器蓝牙，再用包含 Bumble 和 Unicorn 的 Python 运行 `tests/android-gatt-radio.py <APK> <归档目录> main --serial emulator-5568`。默认 ATT MTU 247，`--mtu 23` 覆盖低容量链路，`--without-response` 模拟只支持无响应写入的 FFF2。数字直输版使用 `mainDirect`。加 `--audio` 可检查电压、切换主侧和 12 秒音频播放。用 `--audio --drop-long` 丢掉部分长帧并截断其余长帧，检查自动切换和录音保存。加 `--drop-audio-ack` 同时丢掉开启回执。用 `--drop-first-hello --drop-status 2` 先后丢掉首次握手和两次状态回复，核对电台页 A/B 频率、信道读写和手动重连。`--compact-only` 持续丢弃完整状态回复，`--saved-only` 还会丢弃频率短回复。
 - `android/LICENSE` 和 `android/NOTICE` 保留 [f0c Android 源码](https://github.com/f0c/uv-k10-pro-firmware-custom/tree/44b53225f185380c2588606f801d3cbfa36adc77/android) 的许可和归属。Farad WASM 对应源码固定在 [fork 提交](https://github.com/guanzi008/farad/tree/e9c6f9e0b274efe32be2eb2dda9ad8707a10346a)。
 
