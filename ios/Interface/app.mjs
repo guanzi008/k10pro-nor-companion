@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { bindHandset } from './handset.mjs';
 import { bindStations } from './stations.mjs';
 import { bindSettings } from './settings.mjs';
 import { RadioSession } from './protocol/radio.mjs';
@@ -48,6 +49,7 @@ function showStatus(element, value, isError = false) {
 }
 
 const livePanel = bindLivePanel(el, showStatus);
+const handset=bindHandset(el,showStatus,livePanel);
 const channelsPanel = bindChannels(el, showStatus, livePanel.safeToEdit);
 const satellitePanel = bindSatellitePanel(el, showStatus, livePanel);
 
@@ -69,6 +71,7 @@ function updateConnection() {
 }
 
 function bindConnection(session) {
+  handset.bind(session);
   livePanel.bind(session);
   channelsPanel.bind(session);
   satellitePanel.bind(session);
@@ -195,6 +198,7 @@ disconnect.addEventListener('click', async () => {
   updateConnection();
   try {
     if (!opening) {
+      await handset.shutdown();
       const wasTracking = satellitePanel.shutdown();
       await livePanel.shutdown(wasTracking);
     }

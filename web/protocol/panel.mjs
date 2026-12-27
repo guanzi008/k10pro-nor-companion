@@ -251,11 +251,15 @@ export class Handset {
     }
   }
 
-  close() {
+  stopPanel() {
     this.closed = true;
     this.held = false;
     this.wake?.();
     this.queue.length = 0;
+  }
+
+  close() {
+    this.stopPanel();
     this.session.close();
   }
 }

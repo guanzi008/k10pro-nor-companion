@@ -19,7 +19,7 @@ try {
     if (process.env.K10_ONE && (serial || variant!=='main')) continue;
     const page = await browser.newPage({viewport:{width,height:844}, isMobile:true, hasTouch:true});
     page.setDefaultTimeout(9500);
-    const board = armBle(python, archive, variant, { serial, panel:serial, mtu:serial?64:20 });
+    const board = armBle(python, archive, variant, { serial, panel:true, mtu:serial?64:20 });
     const errors = [], files = [], writes = [];
     let connections=0;
     let session, currentFile;
@@ -71,7 +71,7 @@ try {
           const b = Buffer.from(data,'base64');
           writes.push(b);
           await board.transport.write(b);
-          if (b.length===20 && b[4]===(serial?(0xd8^0x16):0xd8) && b[5]===(serial?(7^108):7))
+          if (b.length===20 && [64,65].includes(b[15]^(serial?0x40:0)) && b[4]===(serial?(0xd8^0x16):0xd8) && b[5]===(serial?(7^108):7))
             await board.send('wait-side');
         }
         if (action !== 'disconnect') await notify({id});
@@ -102,6 +102,31 @@ try {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
       if (process.env.K10_SCREENSHOTS)
         await page.screenshot({path:resolve(process.env.K10_SCREENSHOTS,'ios-'+variant+'.png')});
+      await page.click('#handset summary');
+      const talk=page.locator('#keypad [data-key="18"]');
+      await page.waitForFunction(()=>!document.querySelector('#keypad [data-key="18"]').disabled);
+      const hasHeader=()=>page.locator('#screen').evaluate(c=>[[0,96],[110,18]].every(([x,w])=>
+        c.getContext('2d').getImageData(x,0,w,8).data.some((v,i)=>i%4===0 && v<40)));
+      assert.ok(await hasHeader(),'status bar and battery');
+      await talk.scrollIntoViewIfNeeded();
+      if(process.env.K10_SCREENSHOTS) await page.screenshot({path:resolve(process.env.K10_SCREENSHOTS,'ios-panel-'+width+'.png')});
+      const box=await talk.boundingBox();
+      const clock=setInterval(()=>void board.send('ticks 2'),26);
+      try {
+        await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+        await page.mouse.down();
+        await page.waitForFunction(()=>document.querySelector('#keypad').dataset.tx==='true');
+        await page.waitForTimeout(400);
+        await board.send('ptt-started');
+        await page.mouse.up();
+        await page.waitForTimeout(300);
+      await board.send('ticks 30');
+        await board.send('ptt-released');
+        await page.waitForFunction(()=>document.querySelector('#keypad').dataset.tx==='false');
+      } finally {clearInterval(clock);}
+      await page.click('#handset summary');
+      await page.waitForTimeout(300);
+      await board.send('ticks 30');
       for (const side of ['b','a']) {
         await page.click('#vfo-'+side);
         await page.waitForFunction(id=>document.getElementById(id).dataset.selected==='true','vfo-'+side);

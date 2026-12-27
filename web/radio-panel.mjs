@@ -276,7 +276,7 @@ export function bindLivePanel(el, showStatus) {
   async function refresh(initial = false, keep = false, pollAudio = false) {
     const target = session;
     if (!target || updating === target || shuttingDown || switching) return;
-    if (!target.identity || target.locked || target.configBusy) return;
+    if (!target.identity || target.locked || target.configBusy || target.panelActive) return;
     if (audioTransition) return;
     if (!initial && audio.active && Date.now()-target.lastAudio<2000) {
       if (manualTune && keep) {
@@ -365,7 +365,7 @@ export function bindLivePanel(el, showStatus) {
   }
 
   function enterTracking() {
-    if (!session?.live || session.configBusy || !snapshot || shortwave || shuttingDown || audioPending || manualRequest) return false;
+    if (!session?.live || session.configBusy || session.panelActive || !snapshot || shortwave || shuttingDown || audioPending || manualRequest) return false;
     const needsRestore = manualTune;
     manualTune = false;
     satTuning = true;
@@ -544,7 +544,7 @@ export function bindLivePanel(el, showStatus) {
       el('tune-form').querySelector('[type="submit"]').disabled = enabled || shortwave || !session?.live;
     },
     canTrack: () => Boolean(session?.live && !shortwave && !shuttingDown),
-    safeToEdit: () => !manualRequest && !switching && !audio.active && !audioPending && !shortwave && !manualTune && !satTuning,
+    safeToEdit: () => !session?.panelActive && !manualRequest && !switching && !audio.active && !audioPending && !shortwave && !manualTune && !satTuning,
     enterTracking,
   };
 }
