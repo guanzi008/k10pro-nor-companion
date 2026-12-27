@@ -36,6 +36,31 @@ export class Handset {
   }
 
   ptt(down) {
+    if (!down) {
+      this.startVoice=null;
+      this.mic?.stop();
+    }
+    if (down && this.mic?.enabled) {
+      if (!this.ready || this.closed || !this.canTalk || this.startVoice || this.held || this.pendingUp) return;
+      const attempt=this.startVoice={};
+      this.status('正在打开手机麦克风…');
+      this.mic.start().then(()=>{
+        if(this.startVoice!==attempt || this.closed)return;
+        this.startVoice=null;
+        this.setPtt(true);
+        if(!this.held)this.mic?.stop();
+      }).catch(error=>{
+        if(this.startVoice!==attempt)return;
+        this.startVoice=null;
+        this.mic?.stop();
+        this.status(error.message || '无法打开麦克风',true);
+      });
+      return;
+    }
+    this.setPtt(down);
+  }
+
+  setPtt(down) {
     if (!this.ready || this.closed || !this.canTalk || down === this.held) return;
     if (down) {
       if (document.hidden || this.pendingUp || this.queue.length || performance.now() < this.nextKey) {
@@ -52,6 +77,8 @@ export class Handset {
       if (!this.sentDown) this.status(this.notice);
       else this.status('正在松开 PTT…');
     }
+    this.session.mirrorTalking = this.held || this.pendingUp;
+    this.mic?.refresh();
     this.wake?.();
   }
 
@@ -206,7 +233,7 @@ export class Handset {
 
   async run() {
     if (this.session.locked) throw Error('手台启用了写频密码，请先在机身核对设置。');
-    if (this.session.transport.kind === 'serial' && this.session.installerVersion !== 15)
+    if (this.session.wired && this.session.installerVersion !== 15)
       throw Error('请安装 8.01.53 工作台固件并补装配套资源。');
     if (this.wireless) await this.pause(150);
     while (!this.closed) {
@@ -228,6 +255,10 @@ export class Handset {
         stroke = this.queue.shift();
       }
       const table = await this.readDirectory(stroke);
+      this.session.mirrorTalking = this.held || this.pendingUp;
+      if (!this.held) this.mic?.stop();
+      if (this.held && this.talking) this.mic?.gate();
+      this.mic?.refresh();
       if (!table) continue;
       if (this.closed) return;
       if (stroke && stroke.key !== PTT) this.nextKey = performance.now() + (stroke.held ? 1450 : 140);
@@ -247,11 +278,14 @@ export class Handset {
       }
       this.ready = true;
       if (changed || (stroke && stroke.key !== PTT && !this.queue.length && !this.busy)) this.draw(this.pixels);
-      if (!this.pttDue) await this.pause(this.queue.length ? 15 : this.wireless ? 55 : 65);
+      if (!this.pttDue) await this.pause(this.queue.length ? 15 : this.session.mirrorAudio && !this.held ? 180 : this.wireless ? 55 : 65);
     }
   }
 
   stopPanel() {
+    this.startVoice=null;
+    this.mic?.dispose();
+    this.session.mirrorTalking = false;
     this.closed = true;
     this.held = false;
     this.wake?.();

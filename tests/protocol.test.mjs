@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ByteQueue, DEFAULT_K8_BLE_PROFILE, WebSerialTransport } from '../web/protocol/transports.mjs';
+import { ByteQueue, DEFAULT_K8_BLE_PROFILE, WebSerialTransport, WebUsbTransport } from '../web/protocol/transports.mjs';
 import { COMMAND, decodeFrame, encodeFrame, encodeMessage } from '../web/protocol/frame.mjs';
 import { RadioSession } from '../web/protocol/radio.mjs';
 import { ReportStream, stockReport } from '../web/protocol/report.mjs';
@@ -150,7 +150,7 @@ function fixture({ kind, version = '8.01.53', locked = 0, protocol = 14 }) {
   return { transport, queue, requests };
 }
 
-for (const kind of ['serial', 'ble']) {
+for (const kind of ['serial', 'usb', 'ble']) {
   test(`${kind}: reads a GB2312 channel list and skips deleted slots`, async () => {
     const f = fixture({ kind });
     const session = new RadioSession(f.transport);
@@ -217,4 +217,54 @@ test('Web Serial cancels retry without sending, reopening or closing another own
     serial:{async requestPort() { return port; }}, signal:cancel.signal, onRetry:()=>cancel.abort(),
   }), {code:'CANCELLED'});
   assert.equal(calls, 1);
+});
+
+function usbFixture() {
+  let closes=0;
+  const usb = new EventTarget();
+  const device = {
+    vendorId:0x36b7,productId:1,
+    open:async()=>{}, close:async()=>{closes++;},
+    configuration: {configurationValue:1,interfaces:[
+      {interfaceNumber:0,alternates:[{alternateSetting:0,interfaceClass:2,interfaceSubclass:2}]},
+      {interfaceNumber:1,alternates:[{alternateSetting:0,interfaceClass:10,endpoints:[
+        {direction:'in',type:'bulk',packetSize:64,endpointNumber:1},
+        {direction:'out',type:'bulk',packetSize:64,endpointNumber:2},
+      ]}]},
+    ]},
+    claimInterface:async()=>{},
+    controlTransferOut:async()=>({status:'stall'}),
+    transferIn:()=>new Promise(()=>{}),
+    transferOut:async()=>({status:'ok',bytesWritten:0}),
+  };
+  usb.requestDevice=async()=>device;
+  return {usb,device,closes:()=>closes};
+}
+
+test('WebUSB handles removal while waiting for a packet, then reopens',async()=>{
+  const {usb,device,closes}=usbFixture();
+  const transport=await WebUsbTransport.request({usb});
+  const read=transport.read();
+  usb.dispatchEvent(Object.assign(new Event('disconnect'),{device:{}}));
+  assert.ok(transport.opened);
+  usb.dispatchEvent(Object.assign(new Event('disconnect'),{device}));
+  await assert.rejects(read,{code:'DISCONNECTED'});
+  assert.equal(await transport.close(),true);
+  assert.equal(closes(),1);
+  const second=await WebUsbTransport.request({usb});
+  await assert.rejects(second.write(Uint8Array.of(1)),{code:'USB_TRANSFER_FAILED'});
+  await second.close();
+  assert.equal(closes(),2);
+});
+
+test('WebUSB rejects foreign endpoints and handles late chooser cancellation',async()=>{
+  const {usb,device,closes}=usbFixture();
+  device.configuration.interfaces[1].alternates[0].endpoints[0].packetSize=32;
+  await assert.rejects(WebUsbTransport.request({usb}),{code:'UNKNOWN_USB_PROFILE'});
+  assert.equal(closes(),1);
+  const abort=new AbortController();
+  const pending=WebUsbTransport.request({usb,signal:abort.signal});
+  abort.abort();
+  await assert.rejects(pending,{code:'CANCELLED'});
+  assert.equal(closes(),1);
 });

@@ -278,6 +278,9 @@ for line in sys.stdin:
     elif item == "audio-compact":
         assert int.from_bytes(board.uc.mem_read(STATE+14,2),"little") == 448
         reply = b""
+    elif item == "phone-muted":
+        assert board.get(STATE+1) and board.get(STATE+26) and not board.gpio.registers["A"][20] & 64
+        reply = drain()
     elif item == "audio-next":
         reply = audio_frame()
     elif item == "audio-close":

@@ -13,7 +13,8 @@ if (!python || !archive) throw Error('node tests/browser-radio.mjs <python-with-
 const { chromium } = process.env.K10_PLAYWRIGHT
   ? await import(pathToFileURL(process.env.K10_PLAYWRIGHT))
   : await import('playwright');
-const serial = flags.includes('--serial');
+const webusb = flags.includes('--webusb');
+const serial = webusb || flags.includes('--serial');
 const impaired = !serial && flags.includes('--impaired');
 const root = resolve(process.env.K10_SITE ?? 'web');
 const server = createServer(async (req, res) => {
@@ -42,7 +43,7 @@ const browser = await chromium.launch({
   executablePath: process.env.K10_CHROMIUM,
   args: ['--no-sandbox'],
 });
-const page = await browser.newPage(serial && variant === 'main'
+const page = await browser.newPage(serial && !webusb && variant === 'main'
   ? {viewport: {width:1366, height:768}}
   : {viewport: {width:390, height:844}, isMobile:true, hasTouch:true});
 const fixture = armBle(python, archive, variant, { install: flags.includes('--install'), panel: true, serial });
@@ -103,7 +104,68 @@ await page.exposeFunction('writeRadio', async data => {
   }
   await fixture.send(Buffer.from(data).toString('hex'));
 });
-await page.addInitScript(({withoutResponse, serial}) => {
+await page.addInitScript(({withoutResponse, serial, webusb}) => {
+  if (webusb) {
+    const check = ok => {if (!ok) throw Error('错误的 WebUSB 调用')};
+    const usb = new EventTarget();
+    globalThis.serialTest={choosers:0, opens:0, closes:0, claims:[], requests:[]};
+    let next;
+    const packets=[];
+    const device = {
+      vendorId:0x36b7,productId:1,
+      configuration: null,
+      async open(){serialTest.opens++;this.opened=true;},
+      async selectConfiguration(n) {
+        check(n===1);
+        this.configuration={configurationValue:1,interfaces:[
+          {interfaceNumber:0,alternates:[{interfaceClass:2,interfaceSubclass:2,alternateSetting:0}]},
+          {interfaceNumber:1,alternates:[{interfaceClass:10,alternateSetting:0,endpoints:[
+            {type:'bulk',direction:'in',endpointNumber:1,packetSize:64},
+            {type:'bulk',direction:'out',endpointNumber:2,packetSize:64},
+          ]}]}
+        ]};
+      },
+      async claimInterface(n){
+        if(serialTest.blocked) throw new DOMException('busy','NetworkError');
+        serialTest.claims.push(n);
+      },
+      async controlTransferOut(setup,bytes) {
+        check(setup.index===0 && setup.requestType==='class' && setup.recipient==='interface');
+        if(setup.request===32)check(String(bytes)==='0,150,0,0,0,0,8');
+        else check(setup.request===34 && setup.value===1);
+        serialTest.requests.push(setup.request);
+        return {status:'ok',bytesWritten:bytes?.length??0};
+      },
+      async transferOut(endpoint, data) {
+        check(endpoint===2 && this.opened && data.length<=64);
+        await globalThis.writeRadio([...data]);
+        return {status:'ok',bytesWritten:data.length};
+      },
+      async transferIn(endpoint, length){
+        check(endpoint===1 && length===64 && this.opened && !next);
+        const arr=packets.shift() ?? await new Promise(resolve=>{next=resolve;});
+        const data=Uint8Array.from([0,...arr,0]);
+        return {status:'ok',data:new DataView(data.buffer,1,arr.length)};
+      },
+      async close(){
+        this.opened=false;
+        next?.([]);next=null;packets.length=0;
+        await new Promise(resolve=>setTimeout(resolve,250));
+        serialTest.closes++;
+      },
+    };
+    usb.requestDevice=async options=>{
+      check(options.filters.length===1 && options.filters[0].vendorId===0x36b7 && options.filters[0].productId===1);
+      serialTest.choosers++;return device;
+    };
+    globalThis.queueRadio=data=>{
+      if(!device.opened)return;
+      if(!next)packets.push(data);else{const resolve=next;next=null;resolve(data);}
+    };
+    Object.defineProperty(navigator,'serial',{value:undefined});
+    Object.defineProperty(navigator,'usb',{value:usb});
+    return;
+  }
   if (serial) {
     let controller;
     globalThis.serialTest = {choosers:0, opens:0, closes:0, failures:2};
@@ -145,7 +207,7 @@ await page.addInitScript(({withoutResponse, serial}) => {
     async getPrimaryService() { return { getCharacteristic: async uuid => uuid.startsWith('0000fff2') ? tx : rx }; },
   };
   Object.defineProperty(navigator, 'bluetooth', { value: { requestDevice: async () => device } });
-}, {withoutResponse, serial});
+}, {withoutResponse, serial, webusb});
 
 try {
   await fixture.ready;
@@ -183,7 +245,11 @@ try {
   }
   if (serial) {
     const state = await page.evaluate(() => serialTest);
-    assert.deepEqual([state.choosers, state.opens, state.closes], [1, 3, 0]);
+    if(webusb){
+      assert.deepEqual(state.claims,[0,1]);
+      assert.deepEqual(state.requests,[32,34]);
+    }
+    assert.deepEqual([state.choosers, state.opens, state.closes], [1, webusb?1:3, 0]);
   }
   assert.equal(dropHello, false);
   assert.equal(dropPage, false);
@@ -205,7 +271,6 @@ try {
   const box = await ptt.boundingBox();
   // Tick during the entire hold, independent of the test assertions.
   // Each serial/UART request also advances one tick in the board fixture.
-  clock = setInterval(() => void fixture.send('ticks 2'), 24);
   const touch = flags.includes('--touch') ? await page.context().newCDPSession(page) : null;
   const touchPTT = type => touch.send('Input.dispatchTouchEvent', {type,
     touchPoints: type === 'touchStart' ? [{x: box.x + box.width / 2, y: box.y + box.height / 2}] : []});
@@ -223,8 +288,23 @@ try {
     await fixture.send('ptt-started');
     assert.equal(await page.locator('#handset').getAttribute('data-transmitting'), 'true');
   };
+  if (flags.includes('--listen')) {
+    await page.check('#phone-audio');
+    await page.waitForFunction(()=>document.querySelector('#audio-note').textContent.includes('等待信号'));
+    await fixture.send('audio-open');
+    await fixture.send('phone-muted');
+    await fixture.send('audio-next');
+    await page.waitForFunction(()=>document.querySelector('#audio-note').textContent.includes('正在收听'));
+    await fixture.send('audio-close');
+    await page.waitForFunction(()=>document.querySelector("#audio-note").textContent.includes("等待信号"));
+    await page.waitForTimeout(220);
+  }
   const beforeTransmit = await image();
   await fixture.send('rx-open');
+  if (flags.includes('--listen')) {
+    await page.waitForFunction(()=>document.querySelector('#audio-note').textContent.includes('正在收听'));
+  }
+  clock = setInterval(() => void fixture.send('ticks 2'), flags.includes('--listen') ? 110 : 24);
   await hold(Boolean(touch));
   assert.notEqual(await image(), beforeTransmit, 'PTT refreshes must not starve screen updates');
   await capture('ptt');
@@ -235,6 +315,12 @@ try {
   assert.equal(await ptt.locator('.ptt-action').innerText(), '按住');
   await fixture.send('ptt-released');
   await page.waitForTimeout(300);
+  if (flags.includes('--listen')) {
+    clearInterval(clock);
+    await page.uncheck('#phone-audio');
+    await page.waitForFunction(()=>document.querySelector('#audio-note').textContent.includes('开启后'));
+    clock = setInterval(() => void fixture.send('ticks 2'), 24);
+  }
   await fixture.send('wake');
   await hold();
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
@@ -295,7 +381,14 @@ try {
   }
   await page.waitForFunction(() => document.getElementById('sim-status').textContent === '已断开');
   assert.ok(await key(2).isDisabled());
-  if (serial) {
+  if (webusb) {
+    const before=writes;
+    await page.evaluate(()=>{serialTest.blocked=true});
+    await page.click(button);
+    await page.waitForFunction(()=>document.querySelector('#sim-status').textContent.includes('OTG') && serialTest.closes===2);
+    await page.evaluate(()=>{serialTest.blocked=false});
+    assert.equal(writes,before);
+  } else if (serial) {
     const before = writes;
     await page.evaluate(() => { serialTest.failures = 3; });
     await page.click(button);
@@ -336,10 +429,10 @@ try {
   assert.ok(await key(18).isEnabled());
   assert.ok(writes > 15);
   assert.deepEqual(faults, []);
-  console.log(variant, serial ? 'USB, TX inhibit' : impaired ? 'BLE delayed link, two lost probes, short pages, lost PTT ACK' : 'BLE',
+  console.log(variant, webusb ? 'WebUSB OTG' : serial ? 'USB, TX inhibit' : impaired ? 'BLE delayed link, two lost probes, short pages, lost PTT ACK' : 'BLE',
     'ARM simulator, RX and wake to TX, release, blur, loss, live LCD, menu, long 8 and reconnect OK');
 } catch (error) {
-  console.error(await page.locator('#sim-status').innerText(), faults);
+  console.error(await page.locator('#sim-status').innerText(), await page.locator('#audio-note').textContent(), faults);
   throw error;
 } finally {
   clearInterval(clock);

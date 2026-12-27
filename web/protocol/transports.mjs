@@ -190,77 +190,115 @@ export class WebSerialTransport {
     const scope = this.scope;
     if (!scope) return true;
     scope.close();
-    // Navigation must not race native close. A stalled driver must not trap
-    // the UI either. Keep ownership until the actual cleanup has finished.
-    let timer;
-    try {
-      await Promise.race([scope.finished, new Promise(resolve => { timer = setTimeout(resolve, 2200); })]);
-      return Boolean(scope.released);
-    } finally { clearTimeout(timer); }
+    return waitForRelease(scope);
   }
+}
+
+async function waitForRelease(scope) {
+  // Navigation must not race native close. A stalled driver must not trap
+  // the UI either. Keep ownership until the actual cleanup has finished.
+  let timer;
+  try {
+    await Promise.race([scope.finished, new Promise(resolve => { timer = setTimeout(resolve, 2200); })]);
+    return Boolean(scope.released);
+  } finally { clearTimeout(timer); }
 }
 
 function usbResult(result, operation, expectedBytes) {
   if (result.status !== 'ok' || (expectedBytes !== undefined && result.bytesWritten !== expectedBytes))
-    throw new ProtocolError(`USB ${operation} failed or transferred a short packet`, 'USB_TRANSFER_FAILED', { status: result.status });
+    throw new ProtocolError(`USB ${operation}未完成，请检查数据线并重新连接。`, 'USB_TRANSFER_FAILED', { status: result.status });
   return result;
 }
 
 /** Stock descriptor profile only. VID/PID is a filter, not proof of radio model. */
 export class WebUsbTransport {
   constructor(device, { baudRate = 38400 } = {}) {
-    this.device = device; this.baudRate = baudRate; this.kind = 'usb'; this.opened = false; this.claimed = [];
+    this.device = device; this.baudRate = baudRate; this.kind = 'usb'; this.opened = false;
     this.protocolProfile = Object.freeze({ wireMode: 'xor', responseChecksum: 'placeholder', maxFrameLength: 383 });
   }
   static async request({ usb = globalThis.navigator?.usb, signal, timeoutMs, ...options } = {}) {
     if (typeof usb?.requestDevice !== 'function') throw unavailable('WebUSB');
     const device = await waitForBrowser(() => usb.requestDevice({ filters: [{ vendorId: 0x36b7, productId: 0x0001 }] }), { signal });
-    const transport = new WebUsbTransport(device, options); await transport.open({ signal, timeoutMs }); return transport;
+    const transport = new WebUsbTransport(device, options);
+    return transport.open({ usb, signal, timeoutMs });
   }
   async open(options = {}) {
     if (this.opened) return this;
     const d = this.device;
     if (d.vendorId !== 0x36b7 || d.productId !== 0x0001)
-      throw new ProtocolError('USB IDs differ from the inspected stock descriptor', 'UNKNOWN_USB_PROFILE');
+      throw new ProtocolError('请选择正常开机的 K10 Pro。', 'UNKNOWN_USB_PROFILE');
+    const usb = options.usb ?? globalThis.navigator?.usb;
+    const removed = event => {
+      if (event.device === d) scope.close(new ProtocolError('USB 已拔出，请重新连接手台。', 'DISCONNECTED'));
+    };
     const scope = new ConnectionScope(d, { ...options, retainPendingOpen: true }, async record => {
-      // Closing USB aborts a pending transfer; releasing its interface first can wait on IN.
-      if (record.canCleanNative()) await d.close();
-      if (this.scope === record) this.claimed = [];
-    }, () => { if (this.scope === scope) this.opened = false; });
-    this.scope = scope; this.claimed = [];
+      // close() also releases both claimed interfaces and cancels pending IN.
+      // releaseInterface() first could block forever on an idle receiver.
+      if (record.acquired && record.canCleanNative()) {
+        await d.close();
+        record.released = true;
+      }
+    }, () => {
+      usb?.removeEventListener?.('disconnect', removed);
+      if (this.scope === scope) this.opened = false;
+    });
+    this.scope = scope;
+    usb?.addEventListener?.('disconnect', removed);
     try {
-      await scope.wait(() => d.open(), { cleanLate: true });
-      if (!d.configuration || d.configuration.configurationValue !== 1) await scope.wait(() => d.selectConfiguration(1));
+      await scope.wait(async () => { await d.open(); scope.acquired = true; }, { cleanLate: true });
+      if (d.configuration?.configurationValue !== 1) await scope.wait(() => d.selectConfiguration(1));
       const comm = d.configuration.interfaces.find(i => i.interfaceNumber === 0);
       const data = d.configuration.interfaces.find(i => i.interfaceNumber === 1);
       const ca = comm?.alternates.find(a => a.interfaceClass === 2 && a.interfaceSubclass === 2);
-      const da = data?.alternates.find(a => a.interfaceClass === 0x0a &&
-        a.endpoints.some(e => e.type === 'bulk' && e.direction === 'in' && e.endpointNumber === 1) &&
-        a.endpoints.some(e => e.type === 'bulk' && e.direction === 'out' && e.endpointNumber === 2));
-      if (!ca || !da) throw new ProtocolError('USB interface/endpoint profile differs from stock', 'UNKNOWN_USB_PROFILE');
+      const bulk = (a, direction, number) => a.endpoints.some(e => e.type === 'bulk' &&
+        e.direction === direction && e.endpointNumber === number && e.packetSize === 64);
+      const da = data?.alternates.find(a => a.interfaceClass === 10 && bulk(a,'in',1) && bulk(a,'out',2));
+      if (!ca || !da) throw new ProtocolError('未找到 K10 Pro 数据接口，请正常开机后重连。', 'UNKNOWN_USB_PROFILE');
       for (const [iface, alt] of [[comm, ca], [data, da]]) {
-        await scope.wait(() => d.claimInterface(iface.interfaceNumber)); this.claimed.push(iface.interfaceNumber);
-        await scope.wait(() => d.selectAlternateInterface(iface.interfaceNumber, alt.alternateSetting));
+        await scope.wait(() => d.claimInterface(iface.interfaceNumber));
+        // No SET_INTERFACE for the only/default alternate. The stock CDC
+        // descriptor has no other setting and may stall that request.
+        if ((iface.alternate?.alternateSetting ?? 0) !== alt.alternateSetting)
+          await scope.wait(() => d.selectAlternateInterface(iface.interfaceNumber, alt.alternateSetting));
       }
-      const line = new Uint8Array(7); new DataView(line.buffer).setUint32(0, this.baudRate, true); line[6] = 8;
-      usbResult(await scope.wait(() => d.controlTransferOut({ requestType: 'class', recipient: 'interface', request: 0x20, value: 0, index: 0 }, line)), 'SET_LINE_CODING', 7);
-      // Assert DTR for older K10 custom builds while leaving RTS low.
-      usbResult(await scope.wait(() => d.controlTransferOut({ requestType: 'class', recipient: 'interface', request: 0x22, value: 1, index: 0 })), 'SET_CONTROL_LINE_STATE');
-      scope.finishOpening(); this.opened = true;
+      const line = new Uint8Array(7);
+      new DataView(line.buffer).setUint32(0, this.baudRate, true);
+      line[6] = 8;
+      for (const [request, value, body] of [[0x20,0,line], [0x22,1,undefined]]) {
+        const result = await scope.wait(() => d.controlTransferOut({
+          requestType:'class', recipient:'interface', request, value, index:comm.interfaceNumber,
+        }, body));
+        // Some revisions ignore virtual modem settings. Only the K10 HELLO
+        // and application identity can confirm that the data path works.
+        if (result.status !== 'stall') usbResult(result, '控制请求', body?.length);
+      }
+      scope.finishOpening();
+      this.opened = true;
       return this;
     } catch (error) { scope.close(error); throw error; }
   }
   async read() {
     assertOpen(this);
-    const result = usbResult(await this.scope.wait(() => this.device.transferIn(1, 64)), 'IN');
-    return result.data ? bytes(result.data).slice() : new Uint8Array();
+    const scope = this.scope;
+    try {
+      const result = usbResult(await scope.wait(() => this.device.transferIn(1, 64)), '读取');
+      return result.data ? bytes(result.data).slice() : new Uint8Array();
+    } catch (error) {
+      if (scope.normalClose && error === scope.error) return null;
+      throw error;
+    }
   }
   async write(value) {
-    assertOpen(this); const data = bytes(value);
-    // Browser/device bulk transport performs 64-byte USB packetization.
-    usbResult(await this.scope.wait(() => this.device.transferOut(2, data)), 'OUT', data.length);
+    assertOpen(this);
+    const data = bytes(value).slice();
+    usbResult(await this.scope.wait(() => this.device.transferOut(2, data)), '写入', data.length);
   }
-  async close() { this.scope?.close(); }
+  async close() {
+    const scope = this.scope;
+    if (!scope) return true;
+    scope.close();
+    return waitForRelease(scope);
+  }
 }
 
 /** Bounded notification queue: overflow fails instead of silently losing framing bytes. */

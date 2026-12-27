@@ -66,6 +66,7 @@ export function editChannel(original, changes) {
 export class RadioSession {
   constructor(transport, { mode = 'stock', onReport = () => {}, onAudio = () => {}, onDisconnect = () => {} } = {}) {
     this.transport = transport;
+    this.wired = transport.kind === 'serial' || transport.kind === 'usb';
     this.mode = mode;
     this.onReport = onReport;
     this.onAudio = onAudio;
@@ -94,6 +95,8 @@ export class RadioSession {
           if (frame.command === STOCK_APRS && this.mode === 'stock') {
             const report = stockReport(frame.payload);
             if (report) this.onReport(report);
+          } else if (this.mirrorAudio && (frame.command === LIVE.AUDIO_FRAME || frame.command === LIVE.AUDIO_STATUS)) {
+            this.mirrorAudio.feed(frame.command, frame.payload);
           } else if (this.live && (frame.command === LIVE.AUDIO_FRAME || frame.command === LIVE.AUDIO_STATUS)) {
             if (frame.command === LIVE.AUDIO_FRAME && [165,229].includes(frame.payload.length) && frame.payload[4] <= 88)
               {this.lastAudio = Date.now(); this.previousAttempt=undefined;}
@@ -179,7 +182,7 @@ export class RadioSession {
   }
 
   async writeFrame(frame) {
-    if (this.transport.kind !== 'serial') return this.transport.write(frame);
+    if (!this.wired) return this.transport.write(frame);
     for (let at = 0; at < frame.length;) {
       if (at) await new Promise(resolve => setTimeout(resolve, 5));
       if (this.closed) throw Error('手台已断开');
@@ -208,7 +211,7 @@ export class RadioSession {
     if (!/(^|\D)8\.01\.53(\D|$)/.test(identity.firmware) || identity.paramsVersion !== 0) {
       throw new Error(`此工作台适配 8.01.53，手台报告 ${identity.firmware || '未知版本'}`);
     }
-    if (this.transport.kind === 'serial') {
+    if (this.wired) {
       const payload = Uint8Array.of(255, 0, 1, 0);
       const reply = await this.request(encodeMessage(APP_REQUEST, payload), APP_REPLY,
         reply => payload.every((byte, index) => reply[index] === byte));
@@ -246,14 +249,14 @@ export class RadioSession {
   }
 
   async detectLive() {
-    if (!this.identity || this.locked || (this.transport.kind === 'serial' && this.installerVersion !== 15)) return null;
+    if (!this.identity || this.locked || (this.wired && this.installerVersion !== 15)) return null;
     const reply = await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS + 1, undefined, { optional: true });
     if (!reply) return null;
     const status = parseLiveStatus(reply.payload);
     this.canPauseReport = status.canPauseReport;
     this.longAudio = status.longAudio && this.canPauseReport && this.transport.kind==='ble' && this.transport.payloadSize>=241;
     this.live = true;
-    if (this.transport.kind === 'serial' && !this.heartbeat) {
+    if (this.wired && !this.heartbeat) {
       this.heartbeat = setInterval(() => {
         if (this.closed || !this.live || this.renewing) return;
         this.renewing = true;
