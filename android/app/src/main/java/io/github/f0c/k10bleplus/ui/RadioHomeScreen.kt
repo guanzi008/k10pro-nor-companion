@@ -552,6 +552,7 @@ private fun VfoBandRow(
         if (ch.name.isEmpty()) num else "$num · ${ch.name}"
     } else ""
 
+    val separateName = chTitle.length > 16 || (ch?.name?.any { it.code > 127 } == true && ch.name.length > 5)
     Surface(
         modifier = Modifier.clickable(enabled = enabled, onClickLabel = "切换到 $bandTag", onClick = select),
         shape = RoundedCornerShape(10.dp),
@@ -574,9 +575,10 @@ private fun VfoBandRow(
                 )
                 Spacer(Modifier.width(6.dp))
                 MiniTag(modeBadge, if (isVfo) K10Purple else K10Teal)
-                if (chTitle.isNotEmpty()) {
+                if (chTitle.isNotEmpty() && !separateName) {
                     Spacer(Modifier.width(6.dp))
-                    Text(chTitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text(chTitle, modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.weight(1f))
                 if (vfoState?.frequencyOnly != true) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -586,6 +588,10 @@ private fun VfoBandRow(
                 }
             }
 
+            if (separateName) {
+                Text(chTitle, style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 Text(
                     text = if (freqMHz != null) String.format(Locale.US, "%.5f", freqMHz) else "---.-----",

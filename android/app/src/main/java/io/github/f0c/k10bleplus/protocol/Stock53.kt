@@ -8,6 +8,9 @@ import java.nio.charset.CodingErrorAction
 object Stock53 {
     const val CHANNEL_COUNT = 999
     const val CHANNEL_BYTES = 64
+    const val NAME_OFFSET = 24
+    const val NAME_BYTES = 16
+    private const val STATUS_NAME_BYTES = 10
     const val ATTRIBUTE_BASE = 0x11000L
     const val DISPLAY_BASE = 0x15000L
     const val SETTINGS_BASE = 0x13000L
@@ -35,7 +38,16 @@ object Stock53 {
 
     fun decodeName(raw: ByteArray, at: Int, bytes: Int): String {
         val end = (at until at + bytes).firstOrNull { raw.u8(it) == 0 || raw.u8(it) == 255 } ?: (at + bytes)
-        return raw.copyOfRange(at, end).toString(gb2312).trimEnd()
+        // A ten-byte status prefix can end halfway through a Chinese glyph.
+        var i = at
+        while (i < end) {
+            if (raw.u8(i) in 0xa1..0xf7) {
+                if (i+1 == end) break
+                if (raw.u8(i+1) in 0xa1..0xfe) i++
+            }
+            i++
+        }
+        return raw.copyOfRange(at, i).toString(gb2312).trimEnd()
     }
 
     fun nameBytes(value: String, limit: Int): ByteArray {
@@ -76,7 +88,7 @@ object Stock53 {
                 txDcsType = txType.takeIf { it in 2..3 } ?: 0,
                 txDcsCode = if (txType in 2..3) txCode else 0,
                 scanlistMask = raw.u8(22), pttId = raw.u8(20), squelch = raw.u8(23).coerceIn(0, 9),
-                aprs = raw.u8(61) == 1, name = decodeName(raw, 24, 10)
+                aprs = raw.u8(61) == 1, name = decodeName(raw, NAME_OFFSET, NAME_BYTES)
             )
         }
 
@@ -98,7 +110,7 @@ object Stock53 {
                 output.u32(4, edited.txOffset10Hz)
                 output[12] = edited.offsetDir.code.toByte()
             }
-            if (new || previous.name != edited.name) nameBytes(edited.name, 10).copyInto(output, 24)
+            if (new || previous.name != edited.name) nameBytes(edited.name, NAME_BYTES).copyInto(output, NAME_OFFSET)
             if (new || previous.bandwidth != edited.bandwidth) output[13] = edited.bandwidth.code.toByte()
             if (new || previous.stepIndex != edited.stepIndex) output[14] = edited.stepIndex.coerceIn(0, 12).toByte()
             if (new || previous.txPower != edited.txPower) output[16] = edited.txPower.firmwareCode.toByte()
@@ -250,12 +262,22 @@ object Stock53 {
                     bandwidth = K10Bandwidth.fromCode(body.u8(at + 11)),
                     txPower = K10TxPower.fromFirmwareCode(body.u8(at + 12)),
                     squelch = body.u8(at + 13), aprs = body.u8(at + 14) == 1,
-                    freqReverse = reverse, name = decodeName(body, at + 16, 10)
+                    freqReverse = reverse, name = decodeName(body, at + 16, STATUS_NAME_BYTES)
                 )
             }, gauge(body),
             if (body.u8(95) == 0x38 && body.u8(59) == 0x80)
                 BleAudio(body.u8(60) == 1, body.u8(61), body.readU16LE(62)) else null
         )
+    }
+
+    // 07B1's remaining six bytes contain audio and battery telemetry. Only
+    // request the full NOR field for memory channels with an unterminated prefix.
+    fun namePrefix(body: ByteArray, side: Int): ByteArray? {
+        require(body.size == 96 && side in 0..1)
+        val at = 32 + side*32
+        if (body.u8(at+15) and 1 != 0 || body.readU16LE(at+8) >= CHANNEL_COUNT) return null
+        val prefix = body.copyOfRange(at+16, at+16+STATUS_NAME_BYTES)
+        return prefix.takeIf { bytes -> bytes.none { it.toInt() == 0 || it.toInt() == -1 } }
     }
 
     private fun coordinate(packed: Long, direction: Int, lon: Boolean): Double? {

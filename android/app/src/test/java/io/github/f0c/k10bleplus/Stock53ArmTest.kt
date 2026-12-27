@@ -95,12 +95,12 @@ class Stock53ArmTest {
                         val row = Stock53.ChannelRecord(readChannel(), 2)
                         val radioChannel = row.decode(0)
                         assertEquals("本地中继", radioChannel.name)
-                        val updated = row.patch(radioChannel.copy(name = "中文回读", aprs = true), 2)
+                        val updated = row.patch(radioChannel.copy(name = "八字中文频道测试", aprs = true), 2)
                         assertTrue(Stock53.canWrite(0, updated.raw.size))
                         assertArrayEquals(ByteArray(4), command(K10Protocol.makeWriteFlash(0, updated.raw),
                             K10Protocol.REP_WRITE_FLASH))
                         assertArrayEquals(updated.raw, readChannel())
-                        assertEquals("中文回读", Stock53.ChannelRecord(readChannel(), 2).decode(0).name)
+                        assertEquals("八字中文频道测试", Stock53.ChannelRecord(readChannel(), 2).decode(0).name)
                         assertTrue(exchange("settle").isEmpty())
 
                         fun shortwave(body: ByteArray) = Stock53.shortwave(
@@ -129,7 +129,7 @@ class Stock53ArmTest {
                         assertTrue(exchange("reconnect").isEmpty())
                         assertEquals("8.01.53", command(K10Protocol.makeHandshake(),
                             K10Protocol.REP_HANDSHAKE).readCString(0, 16))
-                        assertEquals("中文回读", Stock53.ChannelRecord(readChannel(), 2).decode(0).name)
+                        assertEquals("八字中文频道测试", Stock53.ChannelRecord(readChannel(), 2).decode(0).name)
                     }
                 }
                 assertTrue(cpu.waitFor(5, TimeUnit.SECONDS))

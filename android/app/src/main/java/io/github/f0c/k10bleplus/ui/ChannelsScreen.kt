@@ -232,7 +232,7 @@ fun ChannelsScreen(vm: RadioViewModel) {
                             )
                             Column(Modifier.weight(1f)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(ch.name.ifEmpty { "CH-${ch.index + 1}" }, fontWeight = FontWeight.SemiBold)
+                                    Text(ch.name.ifEmpty { "CH-${ch.index + 1}" }, modifier = Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold)
                                     if (!ch.isEmpty) {
                                         Surface(shape = RoundedCornerShape(4.dp), color = K10Blue.copy(alpha = 0.16f)) {
                                             Text(ch.txPower.label, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp), style = MaterialTheme.typography.labelSmall, color = K10Blue)
@@ -296,7 +296,7 @@ private fun ChannelEditorDialog(
         title = { Text(String.format(Locale.US, "CH-%03d", channel.index + 1)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it.take(10) }, label = { Text("Name (max 10)") }, singleLine = true)
+                OutlinedTextField(value = name, onValueChange = { name = it; inputError = null }, label = { Text("频道名称（16 字节，最多 8 个汉字）") }, singleLine = true)
                 OutlinedTextField(
                     value = rxText, onValueChange = { rxText = it }, label = { Text("RX Freq (MHz)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true
@@ -361,7 +361,7 @@ private fun ChannelEditorDialog(
                     inputError = "请检查接收频率、频差和亚音"
                     return@TextButton
                 }
-                try { io.github.f0c.k10bleplus.protocol.Stock53.nameBytes(name, 10) }
+                try { io.github.f0c.k10bleplus.protocol.Stock53.nameBytes(name, 16) }
                 catch (e: IllegalArgumentException) { inputError = e.message; return@TextButton }
                 val rxHz = K10Channel.fromMHz(mhz)
                 // DCS is kept while its tone field is left empty; a CTCSS tone or 0 replaces it

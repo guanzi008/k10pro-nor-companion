@@ -133,7 +133,7 @@ class K10CoreUnitTest {
         assertEquals(1, edited.raw[10].toInt())
         assertEquals(3, edited.raw[11].toInt())
         assertEquals(9, edited.raw[0x2c].toInt())
-        assertEquals(0x67, edited.raw[34].toInt())
+        assertEquals(0, edited.raw[34].toInt())
         assertEquals(0x12, edited.raw[60].toInt())
         assertEquals("中文信道", edited.decode(3).name)
         assertTrue(edited.decode(3).aprs)

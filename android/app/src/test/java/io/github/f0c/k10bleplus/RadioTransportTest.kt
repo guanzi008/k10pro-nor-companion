@@ -145,8 +145,8 @@ class RadioTransportTest {
                         }
                         suspend fun channel() = request(K10Protocol.makeReadFlash(0,64,session)).copyOfRange(8,72)
                         val expected = channel()
-                        assertEquals("本地中继",Stock53.decodeName(expected,24,10))
-                        Stock53.nameBytes("USB测试",10).copyInto(expected,24)
+                        assertEquals("本地中继",Stock53.decodeName(expected,24,16))
+                        Stock53.nameBytes("八字中文频道测试",16).copyInto(expected,24)
                         assertEquals(0L, request(K10Protocol.makeWriteFlash(0,expected,0,session)).readU32LE(0))
                         assertArrayEquals(expected,channel())
                         exchange("settle")

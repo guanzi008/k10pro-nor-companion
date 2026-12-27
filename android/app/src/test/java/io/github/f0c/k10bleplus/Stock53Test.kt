@@ -11,6 +11,36 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class Stock53Test {
+    @Test fun sixteenByteNamesDoNotBorrowToneOrLiveTelemetry() {
+        for (name in listOf("八字中文频道测试","ABCDEFGHIJKLMNOP","A一二三四五六七B")) {
+            val raw = ByteArray(64)
+            raw[0] = 1
+            raw[40] = 0x56
+            raw[44] = 0x66
+            val old = Stock53.ChannelRecord(raw,5)
+            val full = old.patch(old.decode(0).copy(name=name),5)
+            assertEquals(name,full.decode(0).name)
+            assertEquals(name,Stock53.savedDisplayChannel(0,full.raw.apply {
+                ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).putInt(0,43500000)
+            },5)!!.name)
+            assertArrayEquals(raw.copyOfRange(40,64),full.raw.copyOfRange(40,64))
+            val status = ByteArray(96)
+            status[0] = 1
+            for (side in 0..1) {
+                val offset = 48 + side*32
+                full.raw.copyInto(status,offset,24,34)
+                status.fill(0x41,offset+10,offset+16)
+                assertArrayEquals(full.raw.copyOfRange(24,34),Stock53.namePrefix(status,side))
+                val preview = Stock53.liveStatus(status)!!.sides[side].name
+                assertTrue(name.startsWith(preview))
+                assertFalse(preview.contains('�'))
+            }
+            val short = full.patch(full.decode(0).copy(name="短"),5)
+            assertTrue(short.raw.copyOfRange(26,40).all { it.toInt()==0 })
+        }
+        assertThrows(IllegalArgumentException::class.java) { Stock53.nameBytes("八字中文频道测试X",16) }
+    }
+
     @Test fun stockAprsHistoryKeepsTimestampAndDeduplicatesByRadioRecord() {
         val raw = ByteArray(512) { 0xFF.toByte() }
         val record = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)

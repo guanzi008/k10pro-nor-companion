@@ -547,6 +547,7 @@ class K10BleManager(private val context: Context) {
         workbenchReady = false
         passwordProtected = false
         identityReady = false
+        channelNames.clear()
         lastStockStatus = null
         _mtuSize.value = 20
         _firmwareVersion.value = ""
@@ -807,7 +808,8 @@ class K10BleManager(private val context: Context) {
         frame: ByteArray,
         expectReply: Int,
         timeoutMs: Long = 3500L,
-        retryInitialStatus: Boolean = false
+        retryInitialStatus: Boolean = false,
+        optionalName: Boolean = false
     ): K10Protocol.DecodedFrame {
         val token = generation
         return cmdMutex.withLock {
@@ -834,7 +836,7 @@ class K10BleManager(private val context: Context) {
             }
             val connection = checkNotNull(gatt) { "蓝牙已断开" }
             try {
-                bleCommand(connection, frame, expectReply, timeoutMs, retryInitialStatus)
+                bleCommand(connection, frame, expectReply, timeoutMs, retryInitialStatus, optionalName)
             } catch (e: GattWriteFailure) {
                 // Close before releasing cmdMutex. Callbacks from the retired
                 // GATT cannot satisfy a new command, even after reconnection.
@@ -848,7 +850,7 @@ class K10BleManager(private val context: Context) {
 
     private suspend fun bleCommand(
         connection: BluetoothGatt, frame: ByteArray, expectReply: Int,
-        timeoutMs: Long, retryInitialStatus: Boolean
+        timeoutMs: Long, retryInitialStatus: Boolean, optionalName: Boolean
     ): K10Protocol.DecodedFrame {
         val hello = expectReply == K10Protocol.REP_HANDSHAKE
         val initialStatus = retryInitialStatus && expectReply == Stock53.CMD_STATUS + 1 && !workbenchReady
@@ -883,7 +885,7 @@ class K10BleManager(private val context: Context) {
             if (hello) throw GattWriteFailure("握手三次无回复")
             // Missing telemetry is not a link failure. Only a failed stock
             // read after another timeout is evidence that the link is down.
-            if (expectReply == K10Protocol.REP_READ_FLASH && ++failedHealthChecks >= 2)
+            if (!optionalName && expectReply == K10Protocol.REP_READ_FLASH && ++failedHealthChecks >= 2)
                 throw GattWriteFailure("连续两次原厂读取无回复")
             throw IllegalStateException("等待手台回复超时（0x${expectReply.toString(16)}）")
         } finally {
@@ -949,7 +951,40 @@ class K10BleManager(private val context: Context) {
         return fw
     }
 
+    private val channelNames = java.util.concurrent.ConcurrentHashMap<Int, ByteArray>()
     private var panelSequence = 0
+
+    private suspend fun fullNames(status: Stock53.LiveStatus, body: ByteArray): Stock53.LiveStatus {
+        val token = generation
+        val sides = status.sides.mapIndexed { side, ch ->
+            val prefix = Stock53.namePrefix(body,side) ?: return@mapIndexed ch
+            val index = ch.index
+            var name = channelNames[index]?.takeIf { it.copyOf(prefix.size).contentEquals(prefix) }
+            // Standard CPS reads pause the stock scanner. Do not start one
+            // in a receive session or while a temporary tuning lease is held.
+            if (token != generation) error("手台连接已改变")
+            if (name == null && !audioOn && !status.audio && status.control == 0) {
+                val address = Stock53.channelAddress(index) + Stock53.NAME_OFFSET
+                val request = K10Protocol.makeReadFlash(address,Stock53.NAME_BYTES,sessionId)
+                try {
+                    val data = sendCommand(request,K10Protocol.REP_READ_FLASH,1250L, optionalName = true).body
+                    if (token == generation && data.size == 8 + Stock53.NAME_BYTES &&
+                        data.readU32LE(0) == address && data.readU16LE(4) == Stock53.NAME_BYTES &&
+                        data.readU16LE(6) == 0 && data.copyOfRange(8,8+prefix.size).contentEquals(prefix)) {
+                        name = data.copyOfRange(8,data.size)
+                        channelNames[index] = name
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (token != generation || !canReadStock) throw e
+                    log("频道 ${index+1} 名称未读全，保留实时状态")
+                }
+            }
+            if (name == null) ch else ch.copy(name = Stock53.decodeName(name,0,Stock53.NAME_BYTES))
+        }
+        check(token == generation) { "手台连接已改变" }
+        return status.copy(sides=sides)
+    }
 
     suspend fun selectSide(side: Int) {
         checkAccess()
@@ -977,7 +1012,6 @@ class K10BleManager(private val context: Context) {
         check(status.sides.any { !it.isEmpty }) { "手台还没有返回 A/B 频率" }
         if (!workbenchReady) log("工作台实时状态已同步 · A/B 收发频率、电量和信号")
         if (lastStockStatus?.reportMode != status.reportMode) reports.reset()
-        lastStockStatus = status
         enhanced = rep.body[95].toInt() == 0x38
         compactAudio = enhanced && !isUsb && rep.body[58].toInt() == 0x40 && _mtuSize.value >= 241
         if (isUsb && enhanced && usbHeartbeat == null) {
@@ -997,7 +1031,7 @@ class K10BleManager(private val context: Context) {
         workbenchReady = true
         radioGpsOn = status.gpsEnabled
         radioGpsFix = status.gps != null
-        return status
+        return fullNames(status,rep.body).also { lastStockStatus = it }
     }
 
     private fun checkAccess() {
@@ -1057,6 +1091,7 @@ class K10BleManager(private val context: Context) {
     suspend fun writeFlash(address: Long, data: ByteArray) {
         checkAccess()
         require(Stock53.canWrite(address, data.size)) { "该地址不属于工作台可编辑区域" }
+        if (address < Stock53.ATTRIBUTE_BASE) channelNames.remove((address / Stock53.CHANNEL_BYTES).toInt())
         val req = K10Protocol.makeWriteFlash(address, data, 0, sessionId)
         val rep = sendCommand(req, K10Protocol.REP_WRITE_FLASH, 3300L)
         check(rep.body.size == 4 && rep.body.readU32LE(0) == address) { "写入回执地址不符" }

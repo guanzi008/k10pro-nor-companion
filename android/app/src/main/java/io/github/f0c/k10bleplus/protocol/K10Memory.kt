@@ -211,7 +211,7 @@ data class K10Channel(
 
     fun encodeName(): ByteArray {
         val out = ByteArray(16)
-        val bytes = name.utf8Prefix(10)
+        val bytes = name.utf8Prefix(16)
         System.arraycopy(bytes, 0, out, 0, bytes.size)
         return out
     }
@@ -247,7 +247,7 @@ data class K10Channel(
 
             val rxCt = if (rxCodeType == 1) K10MemoryMap.ctcssTenths(rxCode) else 0
             val txCt = if (txCodeType == 1) K10MemoryMap.ctcssTenths(txCode) else 0
-            val chName = nameRaw?.readCString(0, 10) ?: ""
+            val chName = nameRaw?.readCString(0, minOf(16,nameRaw.size)) ?: ""
 
             return K10Channel(
                 index = index,
