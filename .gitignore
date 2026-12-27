@@ -15,3 +15,5 @@
 /ios/Site/
 /ios/*.xcodeproj/
 /ios/Sources/Info.plist
+/ios/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+/ios/*.ipa

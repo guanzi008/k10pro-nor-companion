@@ -16,6 +16,7 @@ private struct Workbench: UIViewRepresentable {
         let controller = WKUserContentController()
         controller.add(context.coordinator, name: "k10Ble")
         let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
         config.userContentController = controller
         config.setURLSchemeHandler(WorkbenchAssets(), forURLScheme: "k10app")
         let view = WKWebView(frame: .zero, configuration: config)
@@ -37,13 +38,13 @@ private struct Workbench: UIViewRepresentable {
 }
 
 private final class WorkbenchAssets: NSObject, WKURLSchemeHandler {
-    private let types = ["html": "text/html", "mjs": "text/javascript", "css": "text/css", "json": "application/json"]
+    private let types = ["/index.html": "text/html", "/app.js": "text/javascript", "/style.css": "text/css"]
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url, url.host == "workbench",
               !url.pathComponents.contains(".."),
               let root = Bundle.main.resourceURL?.appendingPathComponent("Site", isDirectory: true),
-              let type = types[url.pathExtension],
+              let type = types[url.path],
               let contents = try? Data(contentsOf: root.appendingPathComponent(String(url.path.dropFirst()))) else {
             task.didFailWithError(URLError(.fileDoesNotExist))
             return

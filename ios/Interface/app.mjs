@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { DEFAULT_K8_BLE_PROFILE, WebBluetoothTransport, WebSerialTransport } from './protocol/transports.mjs?v=fff2';
-import { RadioSession } from './protocol/radio.mjs?v=ble-stream1';
-import { attachSimulator } from './sim/panel.mjs';
+import { RadioSession } from './protocol/radio.mjs';
 import { MobileBluetooth } from './protocol/mobile.mjs';
 import { bindLivePanel } from './radio-panel.mjs';
 import { bindChannels } from './channels-panel.mjs';
@@ -10,9 +8,8 @@ import { bindSatellitePanel } from './satellite-panel.mjs';
 const el = id => document.getElementById(id);
 const mode = el('report-mode');
 const passive = el('passive');
-const usb = el('usb'), ble = el('ble'), disconnect = el('disconnect');
+const ble = el('ble'), disconnect = el('disconnect');
 const radioStatus = el('radio-status'), reportStatus = el('report-status'), reports = el('reports');
-const mobile = MobileBluetooth.available;
 let active, opening, disconnecting = false;
 
 function showStatus(element, value, isError = false) {
@@ -25,9 +22,10 @@ const channelsPanel = bindChannels(el, showStatus, livePanel.safeToEdit);
 const satellitePanel = bindSatellitePanel(el, showStatus, livePanel);
 
 function updateConnection() {
-  usb.disabled = Boolean(active || opening || !navigator.serial);
-  usb.hidden = mobile;
-  ble.disabled = Boolean(active || opening || !(mobile || navigator.bluetooth));
+  ble.disabled = Boolean(active || opening || !MobileBluetooth.available);
+  ble.hidden = Boolean(active || opening);
+  disconnect.textContent = opening ? '取消连接' : '断开连接';
+  document.body.dataset.link = active && !opening ? 'on' : opening ? 'pending' : 'off';
   disconnect.hidden = !active && !opening;
   disconnect.disabled = disconnecting;
   mode.disabled = Boolean(active || opening);
@@ -90,7 +88,7 @@ function displayReport(report) {
   reportStatus.textContent = '正在接收手台上报';
 }
 
-async function connect(kind) {
+async function connect() {
   if (active || opening || disconnecting) return;
   const operation = new AbortController();
   opening = operation;
@@ -98,14 +96,10 @@ async function connect(kind) {
   showStatus(radioStatus, '选择手台并连接…');
   try {
     const options = { signal: operation.signal, timeoutMs: 12000 };
-    const transport = kind === 'usb' ? await WebSerialTransport.request(options) : mobile
-      ? await MobileBluetooth.request(options)
-      : await WebBluetoothTransport.request({
-        ...DEFAULT_K8_BLE_PROFILE, writeStrategy: 'chunked', mtuPayload: 20, allowWriteWithoutResponse: true, ...options,
-      });
+    const transport = await MobileBluetooth.request(options);
     if (opening !== operation) { await transport.close(); return; }
     const session = new RadioSession(transport, {
-      mode: kind === 'ble' ? mode.value : 'stock',
+      mode: mode.value,
       onReport: report => { if (active === session) displayReport(report); },
       onAudio: (command, data) => { if (active === session) livePanel.onAudio(command, data); },
       onDisconnect: error => {
@@ -122,21 +116,21 @@ async function connect(kind) {
       },
     });
     active = session;
-    if (kind === 'ble' && passive.checked) {
+    if (passive.checked) {
       showStatus(radioStatus, '已连接蓝牙 · 仅接收上报');
     } else {
       const firmware = await session.identify();
       if (active !== session) return;
-      showStatus(radioStatus, `已连接 · ${firmware} · ${kind === 'usb' ? 'USB' : '蓝牙'}`);
+      showStatus(radioStatus, `已连接 · ${firmware} · 蓝牙`);
     }
     bindConnection(session);
-    if (session.identity && kind === 'ble') livePanel.startPolling();
-    reportStatus.textContent = kind === 'ble' ? `等待 ${mode.selectedOptions[0].textContent} 数据` : '接收手台上报请连接蓝牙。';
+    if (session.identity) livePanel.startPolling();
+    reportStatus.textContent = `等待 ${mode.selectedOptions[0].textContent} 数据`;
   } catch (error) {
     if (opening === operation) {
       clearConnection();
       const message = error.name === 'NotFoundError' ? '已取消连接'
-        : kind === 'usb' && error.code === 'DISCONNECTED' ? '串口已断开，请重新连接手台 USB。' : error.message;
+        : error.message;
       showStatus(radioStatus, message, error.name !== 'NotFoundError');
     }
   } finally {
@@ -145,8 +139,7 @@ async function connect(kind) {
   }
 }
 
-usb.addEventListener('click', () => connect('usb'));
-ble.addEventListener('click', () => connect('ble'));
+ble.addEventListener('click', connect);
 disconnect.addEventListener('click', async () => {
   if (disconnecting) return;
   disconnecting = true;
@@ -171,38 +164,13 @@ el('clear').addEventListener('click', () => {
 
 el('report-filter').addEventListener('change', () => [...reports.children].forEach(filterReport));
 globalThis.addEventListener('pagehide', clearConnection);
-
-const tabs = [el('tab-radio'), el('tab-sim')];
-const simulator = mobile ? null : attachSimulator(el, showStatus);
-function selectTab(index) {
-  if (index === 0) simulator?.release();
-  else if (active && !disconnecting) {
-    const tracking = satellitePanel.shutdown();
-    if (tracking) void livePanel.stopTuning().catch(() => {});
-  }
-  tabs.forEach((tab, position) => {
-    const selected = position === index;
-    tab.setAttribute('aria-selected', String(selected));
-    tab.tabIndex = selected ? 0 : -1;
-    el(tab.getAttribute('aria-controls')).hidden = !selected;
-  });
-}
-tabs.forEach((tab, index) => {
-  tab.addEventListener('click', () => selectTab(index));
-  tab.addEventListener('keydown', event => {
-    if (mobile || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+for (const link of document.querySelectorAll('.radio-nav a')) {
+  link.addEventListener('click', event => {
     event.preventDefault();
-    const target = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - index;
-    selectTab(target);
-    tabs[target].focus();
+    const section = el(link.hash.slice(1));
+    if (section.tagName === 'DETAILS') section.open = true;
+    section.scrollIntoView({ block: 'start', behavior: 'smooth' });
   });
-});
-
-if (mobile) {
-  el('platform').textContent = '在手台开启蓝牙，选择附近的 K10 Pro。';
-  el('app-download').hidden = true;
-  el('tab-sim').hidden = true;
-} else if (!navigator.bluetooth) {
-  el('platform').textContent = navigator.serial ? '本浏览器可以用 USB 数据线连接。蓝牙上报可用手机 App。' : '此浏览器不支持直接连接。可以使用仿真模式或手机 App。';
 }
+
 updateConnection();
