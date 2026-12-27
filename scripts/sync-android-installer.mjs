@@ -42,7 +42,8 @@ const patch=async(file,changes)=>{
     const dest=resolve(output,file);
     let text=await readFile(dest,'utf8');
     for(const [search,replace] of changes){
-        if(!text.includes(search))throw Error('Review Android hook '+file+' '+search);
+        const found=search instanceof RegExp ? text.search(search)>=0 : text.includes(search);
+        if(!found)throw Error('Review Android hook '+file+' '+search);
         text=text.replaceAll(search,replace);
     }
     await writeFile(dest,text);
@@ -50,7 +51,7 @@ const patch=async(file,changes)=>{
 await patch('index.html',[
     ['</head>', '<link rel="stylesheet" href="mobile.css"></head>'],
     ['<body>', '<body class="mobile" data-tab="slots">'],
-    ['<script type="module" src="app.mjs?v=usbptt61"></script>', '<script type="module" src="mobile.mjs"></script>'],
+    [/<script type="module" src="app\.mjs(?:\?v=[a-zA-Z0-9.-]+)?"><\/script>/g, '<script type="module" src="mobile.mjs"></script>'],
     ['用机身 USB-C 连接电脑','用 OTG 数据线连接手机'],
     ['用桌面版 Chrome 或 Edge 和 USB-C 数据线操作。','使用 OTG 数据线连接手台。'],
     ['选择串口并写入','连接 USB 并写入'],
@@ -74,7 +75,7 @@ await patch('app.mjs',[
     ['请选择手台正常开机后的 USB 串口。','请允许工作台访问手台 USB 接口。'],
     ['navigator.serial?.addEventListener','window.addEventListener'],
     ['if(transport?.port===e.target)','if(transport && e.detail===transport.id)'],
-    ["location.assign('https://guanzi008.github.io/k10pro-nor-companion/ptt.html');","window.K10Installer.action('mirror');"],
+    ["location.assign($('workbench-link').dataset.url);","window.K10Installer.action('mirror');"],
     ["const query=new URLSearchParams(location.search);", `export {run,connect,disconnect,connected,slots,installer,render,selectTarget,filter,helperInfo};
 const query=new URLSearchParams(location.search);`]
 ]);
