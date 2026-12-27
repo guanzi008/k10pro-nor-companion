@@ -166,6 +166,32 @@ class K10BleManager(private val context: Context) {
     @Volatile private var usb: UsbRadio? = null
     @Volatile private var usbPending: Int? = null
     private var usbRetryAfter = 0L
+    private var installerOpen: CompletableDeferred<CdcPort>? = null
+    internal var installerPort: CdcPort? = null
+        private set
+    private var installerDevice: Int? = null
+    internal var installerLost: (() -> Unit)? = null
+
+    // Transfer sole ownership of the existing CDC hardware to the installer.
+    // Neither BLE telemetry nor the live mirror can consume its responses.
+    internal suspend fun claimInstaller(): CdcPort = withContext(Dispatchers.Main.immediate) {
+        check(installerOpen == null && installerPort == null && usbPending == null) { "手台正在连接" }
+        val result = CompletableDeferred<CdcPort>()
+        disconnect()
+        installerOpen = result
+        connectUsb()
+        try {
+            if (usbPending == null && !result.isCompleted)
+                error((_state.value as? BleConnectionState.Error)?.message ?: "未找到 USB 手台")
+            withTimeoutOrNull(35000) { result.await() } ?: error("USB 授权超时")
+        } catch (e: Exception) {
+            if (installerOpen === result || installerPort != null) disconnect()
+            throw e
+        }
+    }
+    internal fun releaseInstaller(port: CdcPort) {
+        if (port === installerPort) disconnect()
+    }
     @Volatile private var generation = 0L
     private var usbRequest: PendingIntent? = null
     val isUsb: Boolean get() = usb != null
@@ -204,7 +230,7 @@ class K10BleManager(private val context: Context) {
     /** Switching the phone's Bluetooth off ends the link without a retry that could work. */
     private val adapterReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
-            if (isUsb || usbPending != null) return
+            if (isUsb || installerPort != null || installerOpen != null || usbPending != null) return
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
                 BluetoothAdapter.STATE_OFF -> {
                     val was = _state.value.isConnected
@@ -223,7 +249,7 @@ class K10BleManager(private val context: Context) {
             if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
                 @Suppress("DEPRECATION")
                 val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE) ?: return
-                if (device.deviceId == usb?.deviceId || device.deviceId == usbPending) {
+                if (device.deviceId == usb?.deviceId || device.deviceId == usbPending || device.deviceId == installerDevice) {
                     disconnect()
                     log("USB 数据线已断开")
                 }
@@ -242,7 +268,7 @@ class K10BleManager(private val context: Context) {
     }
 
     fun connectUsb() {
-        if (isUsb || usbPending != null) return
+        if (isUsb || installerPort != null || usbPending != null) return
         val manager = usbManager
         val candidates = manager?.deviceList?.values?.filter(StockCdcPort::matches).orEmpty()
         if (manager == null || candidates.size != 1) {
@@ -256,8 +282,8 @@ class K10BleManager(private val context: Context) {
             log(reason)
             return
         }
-        if (gatt != null || _state.value.isConnected) disconnect()
-        else {
+        if (installerOpen == null && (gatt != null || _state.value.isConnected)) disconnect()
+        else if (installerOpen == null) {
             userInitiatedDisconnect = true
             reconnectJob?.cancel()
             stopScan()
@@ -281,10 +307,31 @@ class K10BleManager(private val context: Context) {
     private fun openUsb(device: UsbDevice) {
         val token = generation
         val manager = usbManager ?: return
+        val request = installerOpen
         val remaining = usbRetryAfter - SystemClock.elapsedRealtime()
         scope.launch {
             if (remaining > 0) delay(remaining.coerceAtMost(800L))
             if (token != generation || usbPending != device.deviceId) return@launch
+            if (request != null) {
+                val raw = runCatching { StockCdcPort.openPort(manager,device) }
+                gattHandler.post {
+                    if (generation != token || request !== installerOpen) {
+                        raw.getOrNull()?.close()
+                        return@post
+                    }
+                    val port = raw.getOrElse {
+                        usbFailed(it.message ?: "打开 USB 失败")
+                        return@post
+                    }
+                    installerOpen = null
+                    installerDevice = device.deviceId
+                    installerPort = port
+                    usbPending = null
+                    log("USB 已交给安装器")
+                    request.complete(port)
+                }
+                return@launch
+            }
             val result = runCatching { StockCdcPort.open(manager, device) }
             gattHandler.post {
                 if (token != generation || usbPending != device.deviceId) {
@@ -473,7 +520,7 @@ class K10BleManager(private val context: Context) {
     }
 
     private fun openGatt(device: BluetoothDevice, displayName: String) {
-        if (isUsb || usbPending != null || gatt != null) return
+        if (isUsb || installerPort != null || installerOpen != null || usbPending != null || gatt != null) return
         userInitiatedDisconnect = false
         stopScan()
         reconnectJob?.cancel()
@@ -529,6 +576,16 @@ class K10BleManager(private val context: Context) {
 
     private fun cleanupConnection() {
         generation++
+        val waiting = installerOpen
+        installerOpen = null
+        val owned = installerPort
+        installerPort = null
+        installerDevice = null
+        if (owned!=null) {
+            runCatching { owned.close() }
+            installerLost?.invoke()
+        }
+        waiting?.completeExceptionally(IOException("USB 未获授权或设备已断开"))
         usbPending = null
         usbRequest?.cancel()
         usbRequest = null
@@ -1020,6 +1077,12 @@ class K10BleManager(private val context: Context) {
 
     // Separate from the persisted audio/recording preferences. Explicitly
     // check the new flag before borrowing the amplifier on older radios.
+    suspend fun mirrorMeters(): Stock53.LiveStatus? {
+        checkWorkbench()
+        val frame=K10Protocol.packFrame(Stock53.CMD_STATUS)
+        return Stock53.liveStatus(sendCommand(frame,Stock53.CMD_STATUS+1,500).body)
+    }
+
     suspend fun mirrorStillOn(token: Long): Boolean {
         check(token == generation)
         val body = sendCommand(K10Protocol.makeAudioCommand(2), K10Protocol.REP_AUDIO, 1300L).body

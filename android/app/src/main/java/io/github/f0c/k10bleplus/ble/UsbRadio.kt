@@ -205,7 +205,10 @@ internal class StockCdcPort private constructor(
             device.vendorId == UsbCps.VID && device.productId == UsbCps.PID &&
                 (0 until device.interfaceCount).any { device.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_CDC_DATA }
 
-        fun open(manager: UsbManager, device: UsbDevice): UsbRadio {
+        fun open(manager: UsbManager, device: UsbDevice): UsbRadio =
+            UsbRadio(device.deviceId,openPort(manager,device))
+
+        fun openPort(manager: UsbManager, device: UsbDevice): CdcPort {
             require(matches(device))
             val interfaces = (0 until device.interfaceCount).map(device::getInterface)
             val control = interfaces.single { it.interfaceClass == UsbConstants.USB_CLASS_COMM }
@@ -228,7 +231,7 @@ internal class StockCdcPort private constructor(
                 // ignore the virtual line coding, so verify by HELLO instead.
                 connection.controlTransfer(0x21, 0x20, 0, control.id, line, line.size, 1000)
                 connection.controlTransfer(0x21, 0x22, 1, control.id, null, 0, 500)
-                return UsbRadio(device.deviceId, StockCdcPort(connection, control, serial, tx, rx))
+                return StockCdcPort(connection, control, serial, tx, rx)
             } catch (e: Exception) {
                 connection.close()
                 throw e
