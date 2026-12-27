@@ -127,11 +127,28 @@ internal fun PointingRadar(pass: SatellitePass, look: SatelliteLookAngle, observ
         }
     }
     val instructions: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().padding(top=2.dp,bottom=10.dp),verticalAlignment=Alignment.CenterVertically) {
-            AngleReadout(label(if (phase == PassPhase.RISE) R.string.point_rising else R.string.point_target),
-                goalText,Target,Modifier.weight(1f))
-            Box(Modifier.width(1.dp).height(32.dp).background(Mist.copy(alpha=0.25f)))
-            AngleReadout(label(R.string.point_phone),phoneText,Guide,Modifier.weight(1f))
+        val goalLabel = label(if (phase == PassPhase.RISE) R.string.point_rising else R.string.point_target)
+        val phoneLabel = label(R.string.point_phone)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top=2.dp,bottom=10.dp)) {
+            if (maxWidth.value / config.fontScale < 288) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf(Triple(goalLabel, goalText, Target), Triple(phoneLabel, phoneText, Guide))
+                        .forEach { (name, value, tint) ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(name, Modifier.weight(1f), color=tint, fontSize=12.sp, lineHeight=16.sp)
+                                Text(value, color=Color.White, fontFamily=FontFamily.Monospace,
+                                    fontSize=15.sp, fontWeight=FontWeight.Bold)
+                            }
+                        }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    AngleReadout(goalLabel,goalText,Target,Modifier.weight(1f))
+                    Box(Modifier.width(1.dp).height(32.dp).background(Mist.copy(alpha=0.25f)))
+                    AngleReadout(phoneLabel,phoneText,Guide,Modifier.weight(1f))
+                }
+            }
         }
         Surface(shape=RoundedCornerShape(12.dp),color=accent.copy(alpha=0.12f)) {
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=10.dp),
