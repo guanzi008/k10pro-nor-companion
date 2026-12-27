@@ -573,7 +573,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 require(mode in 1..3 && hz in 150000..30000000) { "请输入有效的短波频率" }
                 require(bfo in -15880..15880 && filter in 0..255 && att in 0..37 && volume in 0..63) { "短波参数超出范围" }
                 if (mode == 1) require(hz % 1000 == 0L) { "AM 使用 1 kHz 步进" }
-                if (audio.wanted.value) { ble.audio(0); audio.setWanted(false); audio.resetSession() }
+                if (audio.wanted.value) {
+                    if (ble.audioOn) check(ble.audio(0)) { "请先关闭收音" }
+                    audio.setWanted(false)
+                    audio.resetSession()
+                    audio.setStreamState(AudioStreamState.Off)
+                }
                 if (tuningJob?.isActive == true) restoreSavedChannel()
                 val body = java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                     .put(1).put(mode.toByte()).putInt(hz.toInt()).putShort(bfo.toShort())
@@ -612,7 +617,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 audio.resetSession()
                 audio.setStreamState(AudioStreamState.Off)
                 if (ble.canReadStock && ble.audioOn) {
-                    try { ble.audio(0) } catch (_: Exception) {}
+                    try {
+                        if (!ble.audio(0)) _statusBanner.value = "手台尚未关闭收音，请重试"
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { appendLog("停止收音未获确认 · ${e.message}") }
                 }
             }
         }
@@ -712,9 +720,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     if (generation != connectionGeneration || !ble.canReadStock) return
                     val recovered = !_liveReady.value
                     applyLiveStatus(status)
+                    // A short control reply can get lost even though a
+                    // subsequent 07B1 confirms that the radio started audio.
                     if (audio.wanted.value) {
                         val state = audio.streamState.value
                         if (recovered || state == AudioStreamState.Waiting ||
+                            (state is AudioStreamState.Failed && status.audio && !ble.audioOn && ble.audioAllowed) ||
                             (state == AudioStreamState.On && !status.audio && ble.audioAllowed)) {
                             startAudioStreamNow()
                         } else if (state == AudioStreamState.On && status.audio && !ble.isUsb) {

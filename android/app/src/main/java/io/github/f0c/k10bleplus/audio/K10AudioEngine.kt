@@ -353,11 +353,15 @@ class K10AudioEngine(private val context: Context) {
 
     @Synchronized
     private fun onAdpcmFrame(body: ByteArray, arrivedAtMs: Long) {
-        val decoded = pcm.decode(body) ?: return
-        val (seq, gap, samples) = decoded
+        if (body.size != 165 && body.size != 229) return
+        val seq = body[0].toInt() and 255
         val distance = lastSeq?.let { (seq - it) and 255 }
+        val gap = body[1].toInt() and 1 != 0
+        // Reject repeats before touching the 6.4 kHz resampling history.
         if (!gap && distance != null && (distance == 0 ||
             (distance > 240 && arrivedAtMs - recLastAudioUptimeMs < 500))) return
+        if (distance != null && distance != 1) pcm.reset()
+        val samples = pcm.decode(body)?.third ?: return
         if (_status.value?.open == false) _status.value = _status.value?.copy(open = true)
         val duration = samples.size / 8L
         val captureBlocks = RadioPcm.captureMisses(body)
@@ -397,7 +401,7 @@ class K10AudioEngine(private val context: Context) {
         }
         val sstvActive = synchronized(sstvLock) { liveSstvDecoder?.current != null }
         // Frames may be late by some 100 ms: only what is a second old is surely missing
-        val n = silenceUpTo(now - 1000L)
+        val n = if (now-recLastAudioUptimeMs > 1000L) silenceUpTo(now - 1000L) else 0
         if (n > 0 && (sstvActive || wavWriter != null)) {
             if (_sstv.value) sstvQueue.trySend(ShortArray(n))
             pendingSilence += n

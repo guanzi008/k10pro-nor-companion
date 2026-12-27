@@ -825,9 +825,9 @@ class K10BleManager(private val context: Context) {
                 } catch (e: IOException) {
                     // A telemetry timeout may coexist with a healthy stream.
                     // Keep the CDC reader alive and let the next probe resync.
-                    if (e is UsbReplyTimeout && expectReply in setOf(
+                    if (e is UsbReplyTimeout && (optionalName || expectReply in setOf(
                             Stock53.CMD_STATUS + 1, Stock53.CMD_FREQUENCIES + 1,
-                            K10Protocol.REP_READ_BATTERY, K10Protocol.REP_READ_RSSI)) throw e
+                            K10Protocol.REP_READ_BATTERY, K10Protocol.REP_READ_RSSI, K10Protocol.REP_AUDIO))) throw e
                     withContext(NonCancellable + Dispatchers.Main.immediate) {
                         if (port === usb) usbFailed(e.message ?: "USB 通讯失败")
                     }
@@ -1031,6 +1031,7 @@ class K10BleManager(private val context: Context) {
         workbenchReady = true
         radioGpsOn = status.gpsEnabled
         radioGpsFix = status.gps != null
+        if (!status.audio && !hasRecentAudioTraffic && !audioMutex.isLocked) audioOn = false
         return fullNames(status,rep.body).also { lastStockStatus = it }
     }
 
@@ -1181,17 +1182,18 @@ class K10BleManager(private val context: Context) {
         try {
             var result = try {
                 audioRequest(op)
-            } catch (e: IllegalStateException) {
-                if (e is CancellationException || token != generation || !start || isUsb || !canReadStock) throw e
-                if (delivery.received) {
+            } catch (e: Exception) {
+                if (e is CancellationException || token != generation || !canReadStock ||
+                    (e !is UsbReplyTimeout && e !is IllegalStateException)) throw e
+                if (start && !isUsb && delivery.received) {
                     log("未收到开启回执，已收到蓝牙音频帧")
                     return true
                 }
                 // Never repeat an ambiguous start. Read the actual radio state.
                 try {
                     audioRequest(2)
-                } catch (timeout: IllegalStateException) {
-                    if (timeout is CancellationException || token != generation || !delivery.received) throw timeout
+                } catch (timeout: Exception) {
+                    if (timeout is CancellationException || token != generation || !start || isUsb || !delivery.received) throw timeout
                     log("已收到蓝牙音频帧，继续接收")
                     return true
                 }
@@ -1209,7 +1211,7 @@ class K10BleManager(private val context: Context) {
             log("音频${if (audioOn) "已开启 · $size B" else "已关闭"} · 状态 ${result.status}")
             return result.status == 0 && result.on == start
         } catch (e: Exception) {
-            if (token == generation && start) audioOn = false
+            if (token == generation && (start || op == 0)) audioOn = false
             throw e
         }
     }
