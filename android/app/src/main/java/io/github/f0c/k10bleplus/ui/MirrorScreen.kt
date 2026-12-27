@@ -58,7 +58,7 @@ private fun PanelCard(content:@Composable ColumnScope.()->Unit) {
 }
 
 @Composable
-fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit) {
+fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv: () -> Unit) {
     var inverse by rememberSaveable { mutableStateOf(false) }
     var rate by rememberSaveable { mutableIntStateOf(vm.mirror.frameRate) }
     var frozen by remember { mutableStateOf<ByteArray?>(null) }
@@ -187,12 +187,17 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit) {
     val compact=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<480
     val screen:@Composable ()->Unit={
         PanelCard {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("手台屏幕 128×64",fontWeight=FontWeight.SemiBold,color=Color(0xffafc2d9),fontSize=14.sp)
-                Spacer(Modifier.weight(1f))
-                if(compact)Text("连接",Modifier.clickable {vm.setShowBleSheet(true)}.padding(5.dp),color=Accent,fontSize=12.sp)
+            val config = androidx.compose.ui.platform.LocalConfiguration.current
+            val narrow = (if (compact) config.screenWidthDp / 2 else config.screenWidthDp) / config.fontScale < 372
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.SpaceBetween) {
+                if (!narrow) Text("手台屏幕 128×64",fontWeight=FontWeight.SemiBold,color=Color(0xffafc2d9),fontSize=14.sp)
+                if (compact) Text("连接",Modifier.clickable {vm.setShowBleSheet(true)}.padding(5.dp),color=Accent,fontSize=12.sp)
                 Text("实时电台",Modifier.clickable(onClick=radio).padding(5.dp),color=Accent,fontSize=12.sp)
                 Text("收音",Modifier.clickable(onClick=audio).padding(5.dp),color=Accent,fontSize=12.sp)
+                Text("SSTV",Modifier.clip(RoundedCornerShape(6.dp)).background(Outline)
+                    .clickable(role=Role.Button,onClick=sstv).padding(horizontal=9.dp,vertical=5.dp),
+                    color=Accent,fontWeight=FontWeight.SemiBold,fontSize=13.sp)
             }
             val bright=Color(0xffcde5ff)
             val dark=Color(0xff080c11)

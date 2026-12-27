@@ -206,6 +206,7 @@ class K10AudioEngine(private val context: Context) {
      */
     private val sstvQueue = Channel<ShortArray>(1500)
 
+    private val pictureLock = Any()
     private val sstvLock = Any()
     private var liveSstvDecoder: SstvDecoder? = null
     private var lastLiveLines = -1
@@ -263,7 +264,8 @@ class K10AudioEngine(private val context: Context) {
                 lastLiveLines = -1
                 _liveImage.value = null
                 _liveInfo.value = ""
-                saveSstvImage(img, Date(), lastHeardMhz, lastHeardSat)
+                _sstvNotice.value = if (saveSstvImage(img, Date(), lastHeardMhz, lastHeardSat)) null
+                    else "保存 SSTV 图片失败，请检查剩余空间"
             }
             liveSstvDecoder = d
         }
@@ -556,11 +558,12 @@ class K10AudioEngine(private val context: Context) {
                     }
                     d.finish()
                 }
+                var saved = 0
                 for (img in found) {
                     val atDate = Date(startedAt + (img.heardEndSample / rate * 1000.0).toLong())
-                    saveSstvImage(img, atDate, freq, sat)
+                    if (saveSstvImage(img, atDate, freq, sat)) saved++
                 }
-                withContext(Dispatchers.Main) { onDone(found.size) }
+                withContext(Dispatchers.Main) { onDone(if (saved == found.size) saved else -2) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -571,20 +574,24 @@ class K10AudioEngine(private val context: Context) {
         }
     }
 
-    private fun saveSstvImage(img: SstvImage, at: Date, freq: String?, sat: String?) {
-        val bmp = toBitmap(img) ?: return
+    private fun saveSstvImage(img: SstvImage, at: Date, freq: String?, sat: String?): Boolean {
+        val bmp = toBitmap(img) ?: return false
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(at)
         val parts = mutableListOf("SSTV", img.mode.name.replace(" ", ""))
         if (!freq.isNullOrBlank()) parts.add(freq)
         if (!sat.isNullOrBlank()) parts.add(sat)
         parts.add(stamp)
-        val dest = uniqueFile(picturesDir, parts.joinToString("_"), ".png")
-        try {
-            FileOutputStream(dest).use { fos ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        val base = parts.joinToString("_").replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return synchronized(pictureLock) {
+            val dest = uniqueFile(picturesDir, base, ".png")
+            try {
+                FileOutputStream(dest).use { check(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                reloadPictures()
+                true
+            } catch (_: Exception) {
+                dest.delete()
+                false
             }
-            reloadPictures()
-        } catch (_: Exception) {
         }
     }
 

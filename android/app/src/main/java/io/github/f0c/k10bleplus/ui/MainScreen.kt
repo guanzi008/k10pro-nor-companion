@@ -234,7 +234,8 @@ fun MainScreen(vm:RadioViewModel) {
                 "mirror"->when(page){
                     "radio"->RadioHomeScreen(vm){page="mirror"}
                     "audio"->AudioDetailScreen(vm){page="mirror"}
-                    else->MirrorScreen(vm,{page="radio"},{page="audio"})
+                    "sstv"->AudioDetailScreen(vm, focusSstv=true){page="mirror"}
+                    else->MirrorScreen(vm,{page="radio"},{page="audio"},{page="sstv"})
                 }
                 "map"->MapAprsScreen(vm,mapTarget,mapPass,{mapTarget=it;mapPass=null}){pass->
                     go("pass");selectedPass=pass
