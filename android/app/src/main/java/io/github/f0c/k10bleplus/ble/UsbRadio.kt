@@ -8,6 +8,9 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import io.github.f0c.k10bleplus.protocol.K10Protocol
+import io.github.f0c.k10bleplus.protocol.Mirror
+import io.github.f0c.k10bleplus.protocol.Stock53
+import io.github.f0c.k10bleplus.protocol.readU16LE
 import io.github.f0c.k10bleplus.protocol.UsbCps
 import io.github.f0c.k10bleplus.protocol.matchesReply
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal interface CdcPort : Closeable {
     fun write(data: ByteArray): Int
     fun read(data: ByteArray, timeout: Int): Int
+    fun recover(output: Boolean) {}
 }
 
 internal class UsbRadio(val deviceId: Int, private val port: CdcPort) : Closeable {
@@ -39,6 +43,8 @@ internal class UsbRadio(val deviceId: Int, private val port: CdcPort) : Closeabl
         val reply: CompletableDeferred<K10Protocol.DecodedFrame> = CompletableDeferred())
     @Volatile private var pending: Request? = null
     private var reader: Job? = null
+    private val discardPartial = AtomicBoolean()
+    private var missedWrites = 0
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
@@ -55,11 +61,28 @@ internal class UsbRadio(val deviceId: Int, private val port: CdcPort) : Closeabl
         reader = scope.launch(Dispatchers.IO) {
             val parser = UsbCps.Parser()
             val data = ByteArray(UsbCps.PACKET)
+            var fastErrors = 0
             try {
                 while (isActive && !closed.get()) {
+                    val start = System.nanoTime()
                     val n = port.read(data, 150)
-                    if (n <= 0) { delay(4); continue }
                     if (closed.get()) break
+                    if (n <= 0) {
+                        // bulkTransfer also returns a negative result on idle timeout.
+                        // Repeated immediate failures indicate a broken pipe instead.
+                        if (n < 0 && System.nanoTime()-start < 80_000_000L) {
+                            discardPartial.set(true)
+                            if (++fastErrors == 2) port.recover(output=false)
+                            if (fastErrors >= 8) throw IOException("USB 读取持续失败（EP81，返回 $n）")
+                            delay(15L * fastErrors)
+                        } else {
+                            fastErrors = 0
+                            delay(4)
+                        }
+                        continue
+                    }
+                    fastErrors = 0
+                    if (discardPartial.getAndSet(false)) parser.reset()
                     received(n)
                     for (frame in parser.append(data.copyOf(n))) {
                         val query = pending
@@ -82,15 +105,51 @@ internal class UsbRadio(val deviceId: Int, private val port: CdcPort) : Closeabl
         traffic: (Int, Int) -> Unit
     ): K10Protocol.DecodedFrame = writer.withLock {
         check(reader != null && !closed.get()) { "USB 已断开" }
-        val request = Request(frame, expected)
-        pending = request
-        try {
-            writeFrame(frame, traffic)
-            withTimeoutOrNull(timeoutMs) { request.reply.await() }
-                ?: throw UsbReplyTimeout(expected)
-        } finally {
-            pending = null
+        val cmd = frame.readU16LE(4)
+        val panel = cmd == Stock53.CMD_PANEL && frame.size == 20
+        val release = panel && frame[13].toInt() == Mirror.DIRECTORY &&
+            frame[14].toInt() == Mirror.PTT && frame[15].toInt() == Mirror.UP
+        val hello = cmd == K10Protocol.CMD_HANDSHAKE
+        val attempts = if (hello) 3 else if (release) 2 else 1
+        for (attempt in 0 until attempts) {
+            currentCoroutineContext().ensureActive()
+            val request = Request(frame, expected)
+            pending = request
+            try {
+                try {
+                    writeFrame(frame, traffic)
+                    missedWrites = 0
+                } catch (e: UsbWriteError) {
+                    // Positive short writes leave an unknown prefix in the radio.
+                    // Never resend configuration, key DOWN or KEEP.
+                    if (e.actual > 0 || (!hello && !panel)) throw e
+                    if (closed.get() || ++missedWrites > 4) throw e
+                    if (attempt+1 == attempts && !panel) throw e
+                    withContext(Dispatchers.IO) {
+                        if (!closed.get()) port.recover(output=true)
+                    }
+                    if (attempt+1 == attempts) {
+                        if (request.reply.isCompleted) return@withLock request.reply.await()
+                        discardPartial.set(true)
+                        throw UsbReplyTimeout(expected, e.message)
+                    }
+                    delay(if (release) 25L else 240L*(attempt+1))
+                    if (request.reply.isCompleted) return@withLock request.reply.await()
+                    continue
+                }
+                val response = withTimeoutOrNull(timeoutMs) { request.reply.await() }
+                if (response != null) return@withLock response
+                discardPartial.set(true)
+                if (attempt+1 == attempts) throw UsbReplyTimeout(expected)
+                withContext(Dispatchers.IO) {
+                    if (!closed.get()) port.recover(output=false)
+                }
+                if (hello) delay(180)
+            } finally {
+                pending = null
+            }
         }
+        throw UsbReplyTimeout(expected)
     }
 
     suspend fun renew(frame: ByteArray, traffic: (Int, Int) -> Unit) =
@@ -102,13 +161,18 @@ internal class UsbRadio(val deviceId: Int, private val port: CdcPort) : Closeabl
                 if (i != 0) delay(5)
                 currentCoroutineContext().ensureActive()
                 check(!closed.get()) { "USB 已断开" }
-                if (port.write(part) != part.size) throw IOException("USB 写入不完整，已停止发送")
+                val count = port.write(part)
+                if (count != part.size) throw UsbWriteError(count,part.size,frame.readU16LE(4))
                 traffic(part.size, 0)
             }
         }
 }
 
-internal class UsbReplyTimeout(cmd: Int) : IOException("USB 回执超时（0x${cmd.toString(16)}）")
+internal class UsbReplyTimeout(cmd: Int, detail: String? = null) :
+    IOException(detail ?: "USB 回执超时（0x${cmd.toString(16)}）")
+
+private class UsbWriteError(val actual: Int, expected: Int, cmd: Int) :
+    IOException("USB 写入失败（EP02，0x${cmd.toString(16)}，返回 $actual，预期 $expected 字节）")
 
 internal class StockCdcPort private constructor(
     private val connection: UsbDeviceConnection,
@@ -118,6 +182,17 @@ internal class StockCdcPort private constructor(
 ) : CdcPort {
     override fun write(data: ByteArray) = connection.bulkTransfer(tx, data, data.size, 900)
     override fun read(data: ByteArray, timeout: Int) = connection.bulkTransfer(rx, data, data.size, timeout)
+
+    // GET_STATUS first. CLEAR_FEATURE(ENDPOINT_HALT) resets data toggles,
+    // so never clear a healthy endpoint on a normal read timeout.
+    @Synchronized override fun recover(output: Boolean) {
+        val address = if (output) tx.address else rx.address
+        val status = ByteArray(2)
+        if (connection.controlTransfer(0x82,0,0,address,status,2,120)==2 &&
+            status[0].toInt() and 1 != 0) {
+            connection.controlTransfer(0x02,1,0,address,null,0,120)
+        }
+    }
     override fun close() {
         try {
             connection.releaseInterface(serial)

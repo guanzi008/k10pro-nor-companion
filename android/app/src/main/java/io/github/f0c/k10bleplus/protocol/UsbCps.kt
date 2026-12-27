@@ -44,6 +44,7 @@ internal object UsbCps {
 
     class Parser {
         private var buffer = byteArrayOf()
+        fun reset() { buffer = byteArrayOf() }
         fun append(data: ByteArray): List<K10Protocol.DecodedFrame> {
             buffer += data
             val result = mutableListOf<K10Protocol.DecodedFrame>()

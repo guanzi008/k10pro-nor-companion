@@ -98,10 +98,22 @@ class RadioTransportTest {
             }
             val port = object : CdcPort {
                 var pending = byteArrayOf()
+                var rejected = 2
+                var acceptedButFailed = false
+                var attempts = 0
+                var recovered = 0
+                override fun recover(output: Boolean) { if(output) recovered++ }
                 @Synchronized fun inject(item: String) { pending += exchange(item) }
                 @Synchronized override fun write(data: ByteArray): Int {
                     assertTrue(data.size in 1..64)
+                    attempts++
+                    if (rejected > 0) { rejected--; return -1 }
                     pending += exchange(data.joinToString("") { "%02x".format(it) })
+                    if (acceptedButFailed) {
+                        acceptedButFailed = false
+                        pending = byteArrayOf()
+                        return -1
+                    }
                     return data.size
                 }
                 @Synchronized override fun read(data: ByteArray, timeout: Int): Int {
@@ -128,6 +140,8 @@ class RadioTransportTest {
                         val session = 0x12345678L
                         val hello = request(K10Protocol.makeHandshake(session, 1798248300L))
                         assertEquals("8.01.53", hello.readCString(0, 16))
+                        assertEquals(3,port.attempts)
+                        assertEquals(2,port.recovered)
                         val info = request(K10Protocol.packFrame(0x4b80, byteArrayOf(-1,0,1,0)))
                         assertEquals(16, info.size)
                         assertEquals(15, info[5].toInt())
@@ -143,6 +157,31 @@ class RadioTransportTest {
                             assertTrue(Mirror.merge(lcd,page,bytes,table.readU16LE(4+page*2)))
                         }
                         assertTrue(lcd.take(128).any { it.toInt()!=0 })
+                        // A failed OUT may already have reached the transceiver.
+                        // Do not repeat DOWN or KEEP. Retry only the release.
+                        val first = port.attempts
+                        port.acceptedButFailed = true
+                        assertTrue(runCatching { mirror(10,8,Mirror.PTT,Mirror.DOWN) }.isFailure)
+                        assertEquals(first+1,port.attempts)
+                        port.inject("ticks 12")
+                        port.inject("ptt-started")
+                        port.rejected=1
+                        assertEquals(0,mirror(11,8,Mirror.PTT,Mirror.UP)[2].toInt())
+                        assertEquals(first+3,port.attempts)
+                        port.inject("ptt-released")
+                        port.inject("ticks 40")
+                        assertEquals(0,mirror(12,8,Mirror.PTT,Mirror.DOWN)[2].toInt())
+                        port.inject("ticks 10")
+                        assertEquals(3,mirror(13,8,Mirror.PTT,Mirror.KEEP)[2].toInt())
+                        for(part in 0..3) assertEquals(36,mirror(14+part,1,flags=0x80+part).size)
+                        port.rejected=1
+                        val beforeKeep=port.attempts
+                        assertTrue(runCatching { mirror(18,8,Mirror.PTT,Mirror.KEEP) }.isFailure)
+                        assertEquals(beforeKeep+1,port.attempts)
+                        mirror(19,8,Mirror.PTT,Mirror.UP)
+                        port.inject("ptt-released")
+                        port.inject("ticks 60")
+                        assertEquals(20,mirror(20,8).size)
                         val token = byteArrayOf(0x78,0x56,0x34,0x12)
                         suspend fun pair() = checkNotNull(Stock53.frequencies(request(K10Protocol.packFrame(0x07da,token))))
                         assertEquals(43500000L, pair().sides[0].rxFreq10Hz)

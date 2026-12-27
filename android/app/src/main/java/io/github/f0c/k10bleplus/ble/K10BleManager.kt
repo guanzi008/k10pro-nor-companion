@@ -165,6 +165,7 @@ class K10BleManager(private val context: Context) {
     private val usbAction = context.packageName + ".USB_PERMISSION"
     @Volatile private var usb: UsbRadio? = null
     @Volatile private var usbPending: Int? = null
+    private var usbRetryAfter = 0L
     @Volatile private var generation = 0L
     private var usbRequest: PendingIntent? = null
     val isUsb: Boolean get() = usb != null
@@ -255,7 +256,13 @@ class K10BleManager(private val context: Context) {
             log(reason)
             return
         }
-        disconnect()
+        if (gatt != null || _state.value.isConnected) disconnect()
+        else {
+            userInitiatedDisconnect = true
+            reconnectJob?.cancel()
+            stopScan()
+            cleanupConnection()
+        }
         val device = candidates.single()
         usbPending = device.deviceId
         _state.value = BleConnectionState.Connecting("USB · UV-K10 Pro", usb = true)
@@ -274,7 +281,10 @@ class K10BleManager(private val context: Context) {
     private fun openUsb(device: UsbDevice) {
         val token = generation
         val manager = usbManager ?: return
+        val remaining = usbRetryAfter - SystemClock.elapsedRealtime()
         scope.launch {
+            if (remaining > 0) delay(remaining.coerceAtMost(800L))
+            if (token != generation || usbPending != device.deviceId) return@launch
             val result = runCatching { StockCdcPort.open(manager, device) }
             gattHandler.post {
                 if (token != generation || usbPending != device.deviceId) {
@@ -300,6 +310,7 @@ class K10BleManager(private val context: Context) {
     }
 
     private fun usbFailed(reason: String) {
+        usbRetryAfter = SystemClock.elapsedRealtime() + 800L
         cleanupConnection()
         _state.value = BleConnectionState.Error(reason)
         log(reason)

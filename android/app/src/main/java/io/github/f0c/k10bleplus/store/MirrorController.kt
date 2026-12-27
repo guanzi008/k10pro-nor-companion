@@ -184,7 +184,9 @@ class MirrorController(
         }
 
         suspend fun readPage(page: Int): ByteArray? {
-            if (!shortPages) {
+            // During USB TX use single-packet replies and let renew/release
+            // preempt each quarter. A normal full page spans three transfers.
+            if (!shortPages && !(sent && radio.isUsb)) {
                 val full = radio.mirrorPage(page,255,0,if(sent) 165 else 650)
                 if (full!=null) return full.copyOfRange(4,132)
                 if (sent || urgent()) return null
@@ -222,6 +224,12 @@ class MirrorController(
                         continue
                     }
                     failures = 0
+                    if (sent && radio.isUsb && !state.value.talking) {
+                        // Wait for the first KEEP to confirm TX before polling
+                        // a changing display during the PA transition.
+                        if (!urgent()) withTimeoutOrNull((holdAt-now()).coerceIn(1,145)) { wake.receive() }
+                        continue
+                    }
                     var changed = false
                     for (index in 0..7) {
                         if (urgent()) break
@@ -244,7 +252,7 @@ class MirrorController(
                         update { it.copy(note=if (it.canTalk) "按住 PTT，对着手台麦克风讲话" else "当前固件不支持 PTT") }
                     }
                     if (changed && ready) update { it.copy(screen=screen.copyOf()) }
-                    if (!urgent()) withTimeoutOrNull(if(sent) 25L else if(listening) 185L else 70L) { wake.receive() }
+                    if (!urgent()) withTimeoutOrNull(if(sent && radio.isUsb) (holdAt-now()).coerceIn(1,145) else if(sent) 25L else if(listening) 185L else 70L) { wake.receive() }
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { update { it.copy(screen=null,canTalk=false,failed=true,note=e.message ?: "镜像连接中断") } }
