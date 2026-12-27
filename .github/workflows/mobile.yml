@@ -2,7 +2,7 @@ name: Build mobile apps
 on:
   push:
     branches: [main]
-    paths: [android/**, ios/**, web/**, scripts/build-ios-site.sh, scripts/build-sstv.sh, scripts/build-ipa.sh, scripts/verify-ipa.py, .github/workflows/mobile.yml]
+    paths: [android/**, ios/**, web/**, scripts/build-ios-site.sh, scripts/build-sstv.sh, scripts/build-ipa.sh, scripts/check-ios-ui.sh, scripts/verify-ipa.py, .github/workflows/mobile.yml]
   workflow_dispatch:
     inputs:
       macos:
@@ -55,3 +55,11 @@ jobs:
         with:
           name: K10Pro-Companion-iOS-Simulator
           path: ${{ runner.temp }}/K10Pro-Companion-iOS-Simulator.zip
+      - name: Launch iPhone Simulator and check WKWebView
+        timeout-minutes: 6
+        run: bash scripts/check-ios-ui.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K10Pro-iPhone-UI
+          path: ${{ runner.temp }}/iPhone-UI/
