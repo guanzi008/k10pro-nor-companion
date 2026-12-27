@@ -160,5 +160,5 @@
     <string name="usb_connect">USB 連接</string>
     <string name="usb_switch">切換到 USB</string>
     <string name="usb_hint">電台正常開機，使用 OTG 傳輸線連接手機。</string>
-    <string name="usb_features">USB 支援 A/B 切換、頻道和設定讀寫。接收音訊、臨時調頻和短波請使用藍牙。</string>
+    <string name="usb_features">請更新工作台主韌體和配套資源，啟用 USB 即時控制。</string>
 </resources>

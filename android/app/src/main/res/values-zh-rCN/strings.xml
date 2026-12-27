@@ -164,5 +164,5 @@
     <string name="usb_connect">USB 连接</string>
     <string name="usb_switch">切换到 USB</string>
     <string name="usb_hint">手台正常开机，用 OTG 数据线连接手机。</string>
-    <string name="usb_features">USB 支持 A/B 切换、信道和设置读写。接收音频、临时调频和短波请使用蓝牙。</string>
+    <string name="usb_features">请更新工作台主固件和配套资源，启用 USB 实时控制。</string>
 </resources>

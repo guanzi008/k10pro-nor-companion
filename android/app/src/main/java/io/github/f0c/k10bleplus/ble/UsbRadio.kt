@@ -11,6 +11,14 @@ import io.github.f0c.k10bleplus.protocol.K10Protocol
 import io.github.f0c.k10bleplus.protocol.UsbCps
 import io.github.f0c.k10bleplus.protocol.matchesReply
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -26,40 +34,81 @@ internal interface CdcPort : Closeable {
 
 internal class UsbRadio(val deviceId: Int, private val port: CdcPort) : Closeable {
     private val closed = AtomicBoolean()
+    private val writer = Mutex()
+    private data class Request(val data: ByteArray, val expected: Int,
+        val reply: CompletableDeferred<K10Protocol.DecodedFrame> = CompletableDeferred())
+    @Volatile private var pending: Request? = null
+    private var reader: Job? = null
+
     override fun close() {
-        if (closed.compareAndSet(false, true)) port.close()
+        if (!closed.compareAndSet(false, true)) return
+        pending?.reply?.completeExceptionally(IOException("USB 已断开"))
+        reader?.cancel()
+        port.close()
     }
 
-    // The manager serializes requests on both transports. USB transfers are
-    // blocking and must never run on the UI or Bluetooth callback thread.
+    // A single reader owns the stream for the whole connection. Audio can
+    // precede, follow, or share a bulk transfer with a command response.
+    fun start(scope: CoroutineScope, received: (Int) -> Unit,
+              event: (K10Protocol.DecodedFrame) -> Unit, failure: (Exception) -> Unit) {
+        check(reader == null && !closed.get())
+        reader = scope.launch(Dispatchers.IO) {
+            val parser = UsbCps.Parser()
+            val data = ByteArray(UsbCps.PACKET)
+            try {
+                while (isActive && !closed.get()) {
+                    val n = port.read(data, 150)
+                    if (n <= 0) { delay(4); continue }
+                    if (closed.get()) break
+                    received(n)
+                    for (frame in parser.append(data.copyOf(n))) {
+                        val query = pending
+                        if (query != null && matchesReply(query.data, query.expected, frame)) {
+                            query.reply.complete(frame)
+                        } else if (frame.cmd == K10Protocol.IND_AUDIO_STATUS ||
+                            frame.cmd == K10Protocol.IND_ADPCM || frame.cmd == K10Protocol.IND_APRS_RX) {
+                            event(frame)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (isActive && !closed.get()) failure(e)
+            }
+        }
+    }
+
     suspend fun exchange(
         frame: ByteArray, expected: Int, timeoutMs: Long,
         traffic: (Int, Int) -> Unit
-    ): K10Protocol.DecodedFrame = withContext(Dispatchers.IO) {
-        val parser = UsbCps.Parser()
-        for ((i, part) in UsbCps.chunks(frame).withIndex()) {
-            if (i != 0) delay(5)
-            currentCoroutineContext().ensureActive()
-            check(!closed.get()) { "USB 已断开" }
-            if (port.write(part) != part.size) throw IOException("USB 写入不完整，已停止发送")
-            traffic(part.size, 0)
+    ): K10Protocol.DecodedFrame = writer.withLock {
+        check(reader != null && !closed.get()) { "USB 已断开" }
+        val request = Request(frame, expected)
+        pending = request
+        try {
+            writeFrame(frame, traffic)
+            withTimeoutOrNull(timeoutMs) { request.reply.await() }
+                ?: throw UsbReplyTimeout(expected)
+        } finally {
+            pending = null
         }
-        val started = System.nanoTime()
-        val data = ByteArray(UsbCps.PACKET)
-        var reply: K10Protocol.DecodedFrame? = null
-        while (reply == null) {
-            currentCoroutineContext().ensureActive()
-            check(!closed.get()) { "USB 已断开" }
-            val left = timeoutMs - (System.nanoTime() - started) / 1_000_000L
-            if (left <= 0) throw IOException("USB 回执超时，请确认手台已正常开机")
-            val count = port.read(data, minOf(200L, left).toInt())
-            if (count <= 0) { delay(5); continue }
-            traffic(0, count)
-            reply = parser.append(data.copyOf(count)).firstOrNull { matchesReply(frame, expected, it) }
-        }
-        reply
     }
+
+    suspend fun renew(frame: ByteArray, traffic: (Int, Int) -> Unit) =
+        writer.withLock { writeFrame(frame, traffic) }
+
+    private suspend fun writeFrame(frame: ByteArray, traffic: (Int, Int) -> Unit) =
+        withContext(Dispatchers.IO) {
+            for ((i, part) in UsbCps.chunks(frame).withIndex()) {
+                if (i != 0) delay(5)
+                currentCoroutineContext().ensureActive()
+                check(!closed.get()) { "USB 已断开" }
+                if (port.write(part) != part.size) throw IOException("USB 写入不完整，已停止发送")
+                traffic(part.size, 0)
+            }
+        }
 }
+
+internal class UsbReplyTimeout(cmd: Int) : IOException("USB 回执超时（0x${cmd.toString(16)}）")
 
 internal class StockCdcPort private constructor(
     private val connection: UsbDeviceConnection,

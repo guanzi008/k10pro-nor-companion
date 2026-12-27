@@ -169,7 +169,10 @@ class K10BleManager(private val context: Context) {
     val isUsb: Boolean get() = usb != null
     @Volatile var usbPanel = false
         private set
-    private var missedReplies = 0
+    private var failedHealthChecks = 0
+    @Volatile var enhanced = false
+        private set
+    private var usbHeartbeat: Job? = null
     private val discoveredMap = LinkedHashMap<String, BluetoothDevice>()
     private val parser = K10Protocol.StreamParser()
     private val reports = StockReports()
@@ -278,6 +281,11 @@ class K10BleManager(private val context: Context) {
                 }
                 usbPending = null
                 usb = radio
+                radio.start(scope, { n -> if (usb === radio) _rxBytes.value += n }, { frame ->
+                    gattHandler.post { if (usb === radio) handleFrame(frame, SystemClock.uptimeMillis()) }
+                }, { error ->
+                    gattHandler.post { if (usb === radio) usbFailed(error.message ?: "USB 读取失败") }
+                })
                 _state.value = BleConnectionState.Connected("USB · UV-K10 Pro", usb = true)
                 log("USB CDC 接口已打开")
                 onConnectedReady?.invoke()
@@ -510,8 +518,11 @@ class K10BleManager(private val context: Context) {
         val oldUsb = usb
         usb = null
         usbPanel = false
+        enhanced = false
+        usbHeartbeat?.cancel()
+        usbHeartbeat = null
         if (oldUsb != null) runCatching { oldUsb.close() }
-        missedReplies = 0
+        failedHealthChecks = 0
         sessionId = kotlin.random.Random.nextLong(2, 0x100000000L)
         val oldGatt = gatt
         gatt = null
@@ -710,29 +721,32 @@ class K10BleManager(private val context: Context) {
         _rxBytes.value += data.size
         val nowMs = SystemClock.uptimeMillis()
         val frames = parser.append(data, allowPlaceholder = true)
-        for (f in frames) {
-            when (f.cmd) {
-                K10Protocol.IND_APRS_RX -> {
-                    val len = f.body.readU16LE(0)
-                    if (len in 16..128 && f.body.size >= 4 + len) {
-                        onAprsFrameReceived?.invoke(f.body.copyOfRange(4, 4 + len))
-                    }
+        for (frame in frames) handleFrame(frame, nowMs)
+    }
+
+    private fun handleFrame(f: K10Protocol.DecodedFrame, nowMs: Long) {
+        when (f.cmd) {
+            K10Protocol.IND_APRS_RX -> {
+                if (f.body.size < 4) return
+                val len = f.body.readU16LE(0)
+                if (len in 16..236 && f.body.size >= 4 + len) {
+                    onAprsFrameReceived?.invoke(f.body.copyOfRange(4, 4 + len))
                 }
-                K10Protocol.IND_AUDIO_STATUS -> {
-                    onAudioStatus?.invoke(f.body)
+            }
+            K10Protocol.IND_AUDIO_STATUS -> {
+                onAudioStatus?.invoke(f.body)
+            }
+            K10Protocol.IND_ADPCM -> {
+                if (audioOn) {
+                    lastAudioFrameUptimeMs = nowMs
+                    onAdpcmFrame?.invoke(f.body, nowMs)
                 }
-                K10Protocol.IND_ADPCM -> {
-                    if (audioOn) {
-                        lastAudioFrameUptimeMs = nowMs
-                        onAdpcmFrame?.invoke(f.body, nowMs)
-                    }
-                }
-                else -> {
-                    if (pendingMatch?.invoke(f) == true) {
-                        pendingMatch = null
-                        pendingDeferred?.complete(f)
-                        pendingDeferred = null
-                    }
+            }
+            else -> {
+                if (pendingMatch?.invoke(f) == true) {
+                    pendingMatch = null
+                    pendingDeferred?.complete(f)
+                    pendingDeferred = null
                 }
             }
         }
@@ -793,13 +807,17 @@ class K10BleManager(private val context: Context) {
             val port = usb
             if (port != null) {
                 try {
-                    val reply = port.exchange(frame, expectReply, minOf(timeoutMs, 1800L)) { sent, received ->
+                    val reply = port.exchange(frame, expectReply, minOf(timeoutMs, 1800L)) { sent, _ ->
                         _txBytes.value += sent
-                        _rxBytes.value += received
                     }
                     check(port === usb) { "USB 已断开" }
                     return@withLock reply
                 } catch (e: IOException) {
+                    // A telemetry timeout may coexist with a healthy stream.
+                    // Keep the CDC reader alive and let the next probe resync.
+                    if (e is UsbReplyTimeout && expectReply in setOf(
+                            Stock53.CMD_STATUS + 1, Stock53.CMD_FREQUENCIES + 1,
+                            K10Protocol.REP_READ_BATTERY, K10Protocol.REP_READ_RSSI)) throw e
                     withContext(NonCancellable + Dispatchers.Main.immediate) {
                         if (port === usb) usbFailed(e.message ?: "USB 通讯失败")
                     }
@@ -844,7 +862,7 @@ class K10BleManager(private val context: Context) {
                 val wait = if (attempt < attempts) 1400L else timeoutMs
                 val reply = withTimeoutOrNull(wait) { deferred.await() }
                 if (reply != null) {
-                    missedReplies = 0
+                    failedHealthChecks = 0
                     delay(100)
                     check(connection === gatt) { "蓝牙已断开" }
                     return reply
@@ -855,7 +873,10 @@ class K10BleManager(private val context: Context) {
                 if (!hasRecentAudioTraffic) parser.reset()
             }
             if (hello) throw GattWriteFailure("握手三次无回复")
-            if (++missedReplies >= 3) throw GattWriteFailure("连续三条命令没有有效回复")
+            // Missing telemetry is not a link failure. Only a failed stock
+            // read after another timeout is evidence that the link is down.
+            if (expectReply == K10Protocol.REP_READ_FLASH && ++failedHealthChecks >= 2)
+                throw GattWriteFailure("连续两次原厂读取无回复")
             throw IllegalStateException("等待手台回复超时（0x${expectReply.toString(16)}）")
         } finally {
             if (pendingDeferred === deferred) {
@@ -941,7 +962,6 @@ class K10BleManager(private val context: Context) {
     }
 
     suspend fun readLiveStatus(initial: Boolean = false): Stock53.LiveStatus {
-        check(!isUsb) { "该实时接口需要蓝牙" }
         checkAccess()
         val rep = sendCommand(K10Protocol.packFrame(Stock53.CMD_STATUS), Stock53.CMD_STATUS + 1,
             if (initial || workbenchReady) 1900L else 1200L, retryInitialStatus = initial)
@@ -950,6 +970,21 @@ class K10BleManager(private val context: Context) {
         if (!workbenchReady) log("工作台实时状态已同步 · A/B 收发频率、电量和信号")
         if (lastStockStatus?.reportMode != status.reportMode) reports.reset()
         lastStockStatus = status
+        enhanced = rep.body[95].toInt() == 0x38
+        if (isUsb && enhanced && usbHeartbeat == null) {
+            val port = usb
+            usbHeartbeat = scope.launch(Dispatchers.Main.immediate) {
+                while (usb === port) {
+                    delay(1500)
+                    if (usb !== port) break
+                    if (audioOn || lastStockStatus?.control == 2) {
+                        try { renewSilently() }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { if (usb === port) usbFailed(e.message ?: "USB 已断开") }
+                    }
+                }
+            }
+        }
         workbenchReady = true
         radioGpsOn = status.gpsEnabled
         radioGpsFix = status.gps != null
@@ -963,12 +998,11 @@ class K10BleManager(private val context: Context) {
 
     private fun checkWorkbench() {
         checkAccess()
-        check(!isUsb) { "此功能需要蓝牙连接" }
         check(workbenchReady) { "手台需要配套的工作台 NOR 资源" }
     }
 
     suspend fun readRssi(): RssiReading {
-        val rep = sendCommand(K10Protocol.makeReadRSSI(), K10Protocol.REP_READ_RSSI, 3500L)
+        val rep = sendCommand(K10Protocol.makeReadRSSI(), K10Protocol.REP_READ_RSSI, 1200L)
         val rssi = rep.body.readU16LE(0)
         val noise = if (rep.body.size > 2) rep.body[2].toInt() and 0xFF else 0
         val glitch = if (rep.body.size > 3) rep.body[3].toInt() and 0xFF else 0
@@ -984,7 +1018,7 @@ class K10BleManager(private val context: Context) {
     }
 
     suspend fun readBatteryRaw(): Int {
-        val rep = sendCommand(K10Protocol.makeReadBattery(), K10Protocol.REP_READ_BATTERY, 3500L)
+        val rep = sendCommand(K10Protocol.makeReadBattery(), K10Protocol.REP_READ_BATTERY, 1200L)
         return rep.body.readU16LE(0)
     }
 
@@ -1036,8 +1070,30 @@ class K10BleManager(private val context: Context) {
         check(st == 0) { Stock53.commandError(st) }
     }
 
+    private suspend fun renewSilently() {
+        val token = generation
+        cmdMutex.withLock {
+            check(token == generation && enhanced && canReadStock)
+            val frame = K10Protocol.packFrame(Stock53.CMD_KEEP_TUNE, byteArrayOf(1))
+            val port = usb
+            if (port != null) port.renew(frame) { n, _ -> _txBytes.value += n }
+            else {
+                val link = gatt
+                try { writeRaw(frame) }
+                catch (e: GattWriteFailure) {
+                    if (link === gatt) linkLost(e.message ?: "蓝牙已断开")
+                    throw e
+                }
+            }
+        }
+    }
+
     suspend fun keepTune(): Boolean {
         checkWorkbench()
+        if (enhanced && audioOn) {
+            if (!isUsb) renewSilently() // USB has a dedicated stream heartbeat.
+            return true
+        }
         val rep = sendCommand(K10Protocol.packFrame(Stock53.CMD_KEEP_TUNE), Stock53.CMD_KEEP_TUNE + 1, 1800L)
         return rep.body.size == 2 && rep.body[0].toInt() == 0
     }
@@ -1056,7 +1112,7 @@ class K10BleManager(private val context: Context) {
 
     suspend fun audio(op: Int): K10AudioReply {
         checkWorkbench()
-        if (op == 1) check((lastStockStatus?.reportMode ?: 0) in 0..1) { "请在手台切换到原厂 APRS 上报模式" }
+        if (op == 1 && !isUsb) check((lastStockStatus?.reportMode ?: 0) in 0..1) { "请在手台切换到原厂 APRS 上报模式" }
         if (op == 1) audioOn = true
         try {
             val rep = sendCommand(K10Protocol.makeAudioCommand(op), K10Protocol.REP_AUDIO, 3000L)
@@ -1075,7 +1131,7 @@ class K10BleManager(private val context: Context) {
 
     suspend fun sendAprsFrame(ax25: ByteArray) {
         checkAccess()
-        check(!isUsb) { "实时 APRS 需要蓝牙连接" }
+        check(!isUsb || enhanced) { "请更新工作台固件" }
         require(ax25.size in 16..128)
         val rep = sendCommand(K10Protocol.makeSendAprs(ax25), K10Protocol.REP_SEND_APRS, 4000L)
         val st = if (rep.body.isNotEmpty()) rep.body[0].toInt() and 0xFF else 0

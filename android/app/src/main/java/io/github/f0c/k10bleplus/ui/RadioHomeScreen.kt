@@ -301,7 +301,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                             fix.altitude?.let { " · $it m" }.orEmpty()), style = MaterialTheme.typography.labelSmall)
                     }
 
-                    if (bleState.isUsb) {
+                    if (bleState.isUsb && !ready) {
                         Text(stringResource(R.string.usb_features), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
@@ -398,7 +398,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
             }
 
             // 3. Receive Audio Card
-            if (!bleState.isUsb) AudioCard(vm = vm, onOpenDetail = { showAudioDetail = true })
+            if (!bleState.isUsb || ready) AudioCard(vm = vm, onOpenDetail = { showAudioDetail = true })
 
             // 4. Quick Controls Card
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
@@ -414,7 +414,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                             Spacer(Modifier.width(4.dp))
                             Text(stringResource(R.string.radio_sync_time_gps), maxLines = 1)
                         }
-                        if (!bleState.isUsb) OutlinedButton(
+                        OutlinedButton(
                             onClick = { vm.restoreRadio() },
                             enabled = ready && !isBusy,
                             modifier = Modifier.weight(1f)
@@ -424,7 +424,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
                             Text(stringResource(R.string.stock_restore_radio), maxLines = 1)
                         }
                     }
-                    if (!bleState.isUsb) OutlinedButton(
+                    OutlinedButton(
                         onClick = { showShortwave = true; vm.readShortwave() },
                         enabled = ready && !isBusy,
                         modifier = Modifier.fillMaxWidth()
@@ -703,6 +703,7 @@ fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
 @Composable
 fun AudioStatusLine(vm: RadioViewModel) {
     val state by vm.audio.streamState.collectAsState()
+    val connection by vm.ble.state.collectAsState()
     val isBoosting by vm.audio.isBoosting.collectAsState()
     val status by vm.audio.status.collectAsState()
     val level by vm.audio.level.collectAsState()
@@ -723,7 +724,7 @@ fun AudioStatusLine(vm: RadioViewModel) {
         } else {
             when (val s = state) {
                 AudioStreamState.Off -> Text(stringResource(R.string.off), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                AudioStreamState.Waiting -> Text(stringResource(R.string.audio_waiting_radio), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                AudioStreamState.Waiting -> Text(if (connection.isConnected) "已连接，等待手台实时状态" else stringResource(R.string.audio_waiting_radio), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 AudioStreamState.Starting -> Text(stringResource(R.string.audio_starting), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 is AudioStreamState.Failed -> Text(s.message, style = MaterialTheme.typography.bodySmall, color = K10Red)
                 AudioStreamState.On -> {
@@ -767,7 +768,7 @@ fun AudioStatusLine(vm: RadioViewModel) {
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (!boost && hooked == false) {
+                    if (!connection.isUsb && !boost && hooked == false) {
                         Text(stringResource(R.string.audio_stock_speed_hint), style = MaterialTheme.typography.labelSmall, color = K10Orange)
                     }
                 }
@@ -1032,8 +1033,7 @@ fun AudioDetailScreen(vm: RadioViewModel, onBack: () -> Unit) {
                 }
             }
 
-            // Bluetooth Module Boost section
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+            if (!vm.ble.state.collectAsState().value.isUsb) Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
