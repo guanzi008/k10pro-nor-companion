@@ -21,6 +21,8 @@ from bumble.transport import open_transport
 PACKAGE = "io.github.guanzi008.k10companion"
 ACTIVITY = f"{PACKAGE}/io.github.f0c.k10bleplus.MainActivity"
 AUDIO_FRAMES = 300
+ROBOT = None
+FRAME_MS = 40
 UI_DUMP = "/data/local/tmp/k10-gatt.xml"
 
 
@@ -119,7 +121,17 @@ def check_audio(android, start_stream, retune=False):
             android.run("shell","input","swipe","520","1550","520","990","680")
             step = android.find("+12.5 kHz",timeout=3)
         x,y,r,b = map(int,re.findall(r"\d+",step.get("bounds")))
+    if ROBOT is not None:
+        def picture_count():
+            android.run("shell","uiautomator","dump",UI_DUMP)
+            tree = ElementTree.fromstring(android.run("exec-out","cat",UI_DUMP))
+            text = " ".join(n.get("text","") for n in tree.iter("node"))
+            return int(m.group(1)) if (m := re.search(r"(\d+) SSTV",text)) else 0
+        prior = picture_count()
     start_stream()
+    if ROBOT is not None:
+        line = android.find("SSTV · Robot 36",timeout=25,prefix=True)
+        print("Live progressive decode",line.get("text"),flush=True)
     if retune:
         time.sleep(2)
         android.run("shell","input","tap",str((x+r)//2),str((y+b)//2))
@@ -127,10 +139,14 @@ def check_audio(android, start_stream, retune=False):
             android.find("接收 ",timeout=2,prefix=True)
         except AssertionError:
             android.run("shell","input","swipe","520","1700","520","850","580")
-    counter = android.find(f"接收 {AUDIO_FRAMES} 帧", timeout=55, prefix=True).get("text")
+    counter = android.find(f"接收 {AUDIO_FRAMES} 帧", timeout=100, prefix=True).get("text")
     assert "丢失 0 帧" in counter and "播放异常" not in counter and "监听" in counter, counter
     print("Audio via Android AudioTrack", counter, flush=True)
-    android.find(f"监听 {AUDIO_FRAMES // 25} 秒", timeout=6, contains=True)
+    android.find(f"监听 {AUDIO_FRAMES * FRAME_MS // 1000} 秒", timeout=6, contains=True)
+    if ROBOT is not None:
+        android.find(f"{prior+1} SSTV",timeout=12,contains=True)
+        assert picture_count() == prior+1
+        print("Robot 36 saved in live SSTV gallery",flush=True)
     android.run("shell","input","swipe","525","650","525","1880","450")
     android.find("7.60 V")
     if retune: android.find("435.01250", timeout=6)
@@ -219,9 +235,12 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
     until = None
     while True:
         request, link = await incoming.get()
-        board.stdin.write((request + "\n").encode())
-        await board.stdin.drain()
-        reply = (await board.stdout.readline()).strip()
+        if request == "audio-next" and ROBOT is not None:
+            reply = ROBOT[count*241:(count+1)*241].hex().encode()
+        else:
+            board.stdin.write((request + "\n").encode())
+            await board.stdin.drain()
+            reply = (await board.stdout.readline()).strip()
         if not reply:
             raise RuntimeError("ARM fixture stopped during BLE communication")
         if retune and reply.startswith(b"abcd0600d107"):
@@ -272,13 +291,19 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
                     await radio.notify_subscriber(link, notify, frame[start:start + payload])
                 offset += length
             if request == "audio-open":
+                if ROBOT is not None:
+                    board.stdin.write(b"audio-compact\n")
+                    await board.stdin.drain()
+                    assert (await board.stdout.readline()).strip()==b"-"
                 stream_start = asyncio.get_running_loop().time()
                 incoming.put_nowait(("audio-next", link))
             elif request == "audio-next":
                 count += 1
                 # Keep serving control reads between frames. A full-frame
                 # delay every fourth notification models BLE jitter.
-                when = stream_start + 0.04 * count + (0.035 if count % 4 == 1 else 0)
+                assert len(data) == (241 if FRAME_MS == 70 else 177), len(data)
+                jitter = 0.006 if FRAME_MS == 70 else 0.035
+                when = stream_start + FRAME_MS / 1000 * count + (jitter if count % 4 == 1 else 0)
                 op = "audio-close" if count == AUDIO_FRAMES else "audio-next"
                 asyncio.get_running_loop().call_at(when, incoming.put_nowait, (op, link))
             elif request == "audio-close":
@@ -398,7 +423,15 @@ if __name__ == "__main__":
     mode.add_argument("--saved-only", action="store_true")
     mode.add_argument("--compact-only", action="store_true")
     mode.add_argument("--audio", action="store_true")
+    parser.add_argument("--robot36",type=Path,help="precomputed ARM 241-byte stream from test_audio_irq.py --compact")
     options = parser.parse_args()
+    FRAME_MS = 70 if options.mtu == 247 else 40
+    if options.robot36:
+        if not options.audio or options.retune or options.mtu != 247:
+            parser.error("--robot36 requires --audio, MTU 247 and a fixed carrier")
+        ROBOT = options.robot36.read_bytes()
+        assert len(ROBOT)==532*241
+        AUDIO_FRAMES = 532
     if options.retune and not options.audio:
         parser.error("--retune requires --audio")
     if options.stall_audio_poll and not options.audio:

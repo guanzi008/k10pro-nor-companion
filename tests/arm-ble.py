@@ -10,7 +10,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "firmware"))
-from test_companion import (BLE_DMA, BLE_RING, BLE_TAIL, DMA_BUFFER, DMA_COUNT, OUT, RF_AUDIO,
+from test_companion import (BLE_DMA, BLE_RING, BLE_TAIL, STATE, OUT, RF_AUDIO,
                             SI_PRESENT, SI_RX, SI_TX, Radio, fixture, fnv, r)
 from usb_cdc import attach_usb
 
@@ -169,15 +169,20 @@ def audio_open():
     return wire
 
 
+audio_half = 0
+
 def audio_frame():
-    for block in range(4):
-        half = block % 2
+    global audio_half
+    size = int.from_bytes(board.uc.mem_read(STATE+14,2),"little")
+    assert size in (320,448), size
+    for block in range(7 if size == 448 else 4):
+        half = audio_half
+        audio_half ^= 1
         samples = [2048 + round(700 * math.sin(2 * math.pi * (96 * block + at) / 12)) for at in range(96)]
-        board.uc.mem_write(DMA_BUFFER + half * 192, struct.pack("<96H", *samples))
-        board.put_u32(DMA_COUNT, 96 if not half else 192)
+        board.adc_block(half,samples)
         board.direct_tick()
     data = drain()
-    assert len(data) == 177
+    assert len(data) == 17+size//2
     return data
 
 
@@ -267,6 +272,9 @@ for line in sys.stdin:
         reply = drain()
     elif item == "audio-open":
         reply = audio_open()
+    elif item == "audio-compact":
+        assert int.from_bytes(board.uc.mem_read(STATE+14,2),"little") == 448
+        reply = b""
     elif item == "audio-next":
         reply = audio_frame()
     elif item == "audio-close":
