@@ -14,10 +14,10 @@ const STEPS = [
 const INDEX_ADJUST = [-1, -1, -1, -1, 2, 4, 6, 8];
 
 export function decodeAudio(data) {
-  if (data.length !== 165 || data[4] >= STEPS.length) return null;
+  if ((data.length !== 165 && data.length !== 229) || data[4] >= STEPS.length) return null;
   const fields = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let level = fields.getInt16(2, true), index = data[4];
-  const samples = new Int16Array(FRAME_SAMPLES);
+  const samples = new Int16Array((data.length-5)*2);
   for (let i = 0; i < samples.length; i++) {
     const nibble = (data[5 + (i >> 1)] >> ((i & 1) * 4)) & 15;
     const step = STEPS[index];
@@ -30,6 +30,41 @@ export function decodeAudio(data) {
     index = Math.max(0, Math.min(88, index + INDEX_ADJUST[nibble & 7]));
   }
   return { sequence: data[0], gap: Boolean(data[1] & 1), samples };
+}
+
+// Keep the same 21-tap, 5-phase interpolator and continuous history as RadioPcm.kt.
+const bank=Array.from({length:5},(_,k)=>{
+  const coeff=Array.from({length:21},(_,i)=>{
+    const t=i-10+(4*k%5)/5, x=.93*Math.PI*t;
+    return (.42+.5*Math.cos(Math.PI*t/11)+.08*Math.cos(2*Math.PI*t/11))*(x===0?1:Math.sin(x)/x);
+  });
+  const scale=coeff.reduce((sum,t)=>sum+t);
+  return coeff.map(t=>t/scale);
+});
+export class PhonePcm {
+  history=new Int16Array(21);
+  cursor=0;
+  convert(input,reset=false) {
+    if(input.length===320)return input;
+    if(input.length!==448)throw Error('音频采样数错误');
+    if(reset){this.history.fill(0);this.cursor=0;}
+    const pcm=new Int16Array(560);
+    let at=0;
+    for(let out=0;out<560;out++) {
+      const k=out%5;
+      if(k!==1){
+        this.history[this.cursor]=input[at++];
+        this.cursor=(this.cursor+1)%21;
+      }
+      let sum=0,j=this.cursor;
+      for(const value of bank[k]) {
+        if(--j<0)j=20;
+        sum+=value*this.history[j];
+      }
+      pcm[out]=Math.min(32767,Math.max(-32768,Math.round(sum)));
+    }
+    return pcm;
+  }
 }
 
 export function pcmBytes(samples) {
@@ -62,6 +97,7 @@ export class RadioAudio {
   constructor({ sink, onRecording, onUpdate = () => {}, onPcm = () => {}, onStop = () => {} }) {
     this.onPcm = onPcm;
     this.onStop = onStop;
+    this.converter=new PhonePcm();
     this.sink = sink;
     this.onRecording = onRecording;
     this.onUpdate = onUpdate;
@@ -139,6 +175,7 @@ export class RadioAudio {
     const gap = this.pendingGap || frame.gap || missed > 0;
     this.pendingGap = false;
     const skipped = data[1] & 128 ? (data[1] >> 4) & 7 : 0;
+    frame.samples=this.converter.convert(frame.samples,gap || skipped>0);
     this.missedMs += skipped*10;
     const silence = (missed <= 128 && !frame.gap ? missed*frame.samples.length : 0) + skipped*80;
     if (silence) this.onPcm(new Int16Array(silence));

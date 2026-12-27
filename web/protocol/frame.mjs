@@ -144,7 +144,23 @@ export class FrameStreamParser {
           this.invalidFrames++; this.onError(new ProtocolError('Invalid streamed frame length', 'BAD_LENGTH'));
           this.buffer.shift(); continue;
         }
-        if (this.buffer.length < total) break;
+        if (this.buffer.length < total) {
+          // A truncated audio frame must not hold a shorter control response
+          // hostage. Resync only on a complete, independently checked frame.
+          const b=this.buffer;
+          if (this.options.direction==='response' && this.options.wireMode==='plain' &&
+              b[4]===0xe6 && b[5]===7 && b.at(-2)===0xdc && b.at(-1)===0xba) {
+            const offset=[24,108,177].map(size=>b.length-size).find(i=>{
+              if(i<8 || b[i]!==0xab || b[i+1]!==0xcd) return false;
+              try {
+                const f=decodeFrame(Uint8Array.from(b.slice(i)),{...this.options,responseChecksum:'crc16-x25'});
+                return [0x07b1,0x07e1,0x07e2,0x07e6].includes(f.command);
+              } catch {return false;}
+            });
+            if(offset!==undefined){this.buffer.splice(0,offset);this.invalidFrames++;continue;}
+          }
+          break;
+        }
         try {
           frames.push(decodeFrame(Uint8Array.from(this.buffer.slice(0, total)), this.options));
           this.buffer.splice(0, total);

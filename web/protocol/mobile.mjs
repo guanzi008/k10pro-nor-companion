@@ -18,10 +18,10 @@ export class MobileBluetooth {
     else globalThis.webkit.messageHandlers.k10Ble.postMessage(message);
   }
 
-  static async request({ signal, timeoutMs = 12000, transport = 'ble' } = {}) {
+  static async request({ signal, timeoutMs = 12000, transport = 'ble', reconnect = false } = {}) {
     const connection = new MobileBluetooth(transport);
     try {
-      await connection.command('connect', {transport}, { signal, timeout: Math.max(timeoutMs, 60000) });
+      await connection.command('connect', {transport,reconnect}, { signal, timeout: reconnect || transport==='serial' ? timeoutMs : Math.max(timeoutMs, 60000) });
       return connection;
     } catch (error) {
       connection.close();
@@ -36,7 +36,14 @@ export class MobileBluetooth {
     return btoa(characters);
   }
 
-  static async withFile(action, blob, name) {
+  static fileQueue=Promise.resolve();
+  static withFile(action, blob, name) {
+    // One native file assembler. Serialize auto-saves and user exports.
+    const op=this.fileQueue.then(()=>this.transferFile(action,blob,name));
+    this.fileQueue=op.catch(()=>{});
+    return op;
+  }
+  static async transferFile(action, blob, name) {
     if (!blob.size || blob.size > 10_000_000) throw new Error('文件大小超出手机分享范围');
     const data = new Uint8Array(await blob.arrayBuffer());
     const id = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
@@ -94,6 +101,7 @@ export class MobileBluetooth {
     this.session = Array.from(crypto.getRandomValues(new Uint32Array(4)), number => number.toString(16)).join('-');
     this.event = ({ detail }) => {
       if (detail.session !== this.session) return;
+      if (detail.payloadSize) this.payloadSize=detail.payloadSize;
       if (detail.data) this.queue.push(Uint8Array.from(atob(detail.data), character => character.charCodeAt(0)));
       if (detail.disconnected) this.finish(new Error(detail.error || '蓝牙连接已断开'));
       if (detail.id) this.pending.get(detail.id)?.(detail.error ? new Error(detail.error) : null);

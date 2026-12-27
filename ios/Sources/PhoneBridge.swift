@@ -12,6 +12,7 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     private let sensors = NavigationSensors()
     private let stations = Stations()
     private var usb: USBLink?
+    private var lastRadio: CBPeripheral?
     private var session: String?
     private var connectId: Int?
     private var pendingWrite: Int?
@@ -71,7 +72,12 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
                 }
                 return
             }
-            if central.state == .poweredOn { scan() }
+            if request["reconnect"] as? Bool == true {
+                guard let lastRadio, central.state == .poweredOn else { fail("上次连接的手台不可用");return }
+                radio=lastRadio
+                lastRadio.delegate=self
+                central.connect(lastRadio)
+            } else if central.state == .poweredOn { scan() }
             else if central.state != .unknown && central.state != .resetting { fail("请开启蓝牙并允许工作台访问") }
         case "write" where session == token && connectId == nil:
             if let usb {
@@ -327,7 +333,8 @@ final class PhoneBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         guard peripheral === radio, characteristic === rx, let id = connectId else { return }
         guard error == nil, characteristic.isNotifying else { fail("无法启用 FFF3 通知"); return }
         connectId = nil
-        emit(["id": id])
+        lastRadio=peripheral
+        emit(["id": id,"payloadSize": peripheral.maximumWriteValueLength(for:.withoutResponse)])
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {

@@ -42,6 +42,7 @@ export function parseLiveStatus(data) {
     selected: data[1], receiving: data[10], reportMode: data[2], control: data[11],
     battery: fields.getUint16(4, true), rssi: fields.getUint16(6, true), noise: data[8], glitch: data[9],
     centivolts: data[90] === 0xb7 ? fields.getUint16(92, true) : null,
+    longAudio: data[58]===0x40, capturing:data[60]===1, frameBytes:data[61], attempted:fields.getUint16(62,true),
     canPauseReport: data[95] === 0x38 && data[59] === 0x80,
     audio: Boolean(gpsFlags & 16), gps, sides,
   };

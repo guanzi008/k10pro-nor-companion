@@ -11,6 +11,7 @@ const TIMEOUT = 4500;
 const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
 
 const CHANNEL_FIELDS = {
+  step:[14,12], busyLock:[17,1],
   direction: [12, 2], bandwidth: [13, 1], power: [16, 2], reverse: [18, 1],
   modulation: [21, 3], squelch: [23, 9], aprs: [61, 1],
 };
@@ -38,7 +39,12 @@ export function editChannel(original, changes) {
   if (!(original instanceof Uint8Array) || original.length !== CHANNEL_BYTES) throw Error('信道记录长度不符');
   const next = original.slice(), fields = view(next);
   for (const [key, value] of Object.entries(changes)) {
-    if (key === 'name') {
+    if (key === 'rxTone' || key === 'txTone') {
+      if (!Number.isInteger(value) || (value!==0 && (value<670 || value>2541))) throw Error('亚音范围为 67.0–254.1 Hz');
+      const at=key==='rxTone'?10:11;
+      next[at]=value===0?0:1;
+      fields.setUint32(at*4,value,true);
+    } else if (key === 'name') {
       if (/[\u0000-\u001f\u007f]/u.test(value)) throw Error('信道名含有控制字符');
       try { next.set(encodeText(value, 10), 24); }
       catch { throw Error('信道名最多 10 字节，可用 GB2312 中文、英文和数字'); }
@@ -89,8 +95,8 @@ export class RadioSession {
             const report = stockReport(frame.payload);
             if (report) this.onReport(report);
           } else if (this.live && (frame.command === LIVE.AUDIO_FRAME || frame.command === LIVE.AUDIO_STATUS)) {
-            if (frame.command === LIVE.AUDIO_FRAME && frame.payload.length === 165 && frame.payload[4] <= 88)
-              this.lastAudio = Date.now();
+            if (frame.command === LIVE.AUDIO_FRAME && [165,229].includes(frame.payload.length) && frame.payload[4] <= 88)
+              {this.lastAudio = Date.now(); this.previousAttempt=undefined;}
             this.onAudio(frame.command, frame.payload);
           } else if (this.pending?.command === frame.command && this.pending.match(frame.payload)) {
             this.pending.resolve(frame);
@@ -245,6 +251,7 @@ export class RadioSession {
     if (!reply) return null;
     const status = parseLiveStatus(reply.payload);
     this.canPauseReport = status.canPauseReport;
+    this.longAudio = status.longAudio && this.canPauseReport && this.transport.kind==='ble' && this.transport.payloadSize>=241;
     this.live = true;
     if (this.transport.kind === 'serial' && !this.heartbeat) {
       this.heartbeat = setInterval(() => {
@@ -265,6 +272,16 @@ export class RadioSession {
     if (!reply) throw new ProtocolError('手台未返回实时状态，稍后重试', 'TIMEOUT');
     const state = parseLiveStatus(reply.payload);
     if (!state.audio) this.audioActive = false;
+    if (this.audioActive && this.longAudio && state.frameBytes===241 && Date.now()-this.lastAudio>2000) {
+      const last=this.previousAttempt;
+      this.previousAttempt=state.attempted;
+      if (state.capturing && (last!==undefined || !this.lastAudio) && ((state.attempted-(last??0))&65535)>=4) {
+        // Change format on this carrier only after the radio confirms
+        // actual capture. Never issue a stop/start pair during recovery.
+        this.longAudio=false;
+        if(!this.stoppingAudio) await this.receiveAudio(true);
+      }
+    }
     return state;
   }
 
@@ -319,13 +336,16 @@ export class RadioSession {
   async receiveAudio(on) {
     this.requireLive();
     if (on && this.transport.kind === 'ble' && this.mode !== 'stock' && !this.canPauseReport) throw new Error('接收音频需要选择原厂 APRS 上报模式');
-    // Request 8 kHz / 177 B. A new radio can temporarily pause KISS or NMEA.
+    this.stoppingAudio=!on;
+    // USB stays at 8 kHz. Only request long packets on capable BLE links.
+    const flags=this.canPauseReport && this.transport.kind==='ble' ? (this.longAudio?0xc0:0x80) : 0;
     const command = op => this.request(encodeMessage(LIVE.AUDIO,
-      Uint8Array.of(op, op === 1 && this.transport.kind === 'ble' && this.canPauseReport ? 0x80 : 0)), LIVE.AUDIO + 1,
+      Uint8Array.of(op, op === 1 ? flags : 0)), LIVE.AUDIO + 1,
       undefined, { optional: true, replyMs: 1800 });
     const earlier = this.audioActive;
     if (on) {
       this.audioActive = true;
+      this.previousAttempt=undefined;
       this.lastAudio = 0;
     }
     try {
