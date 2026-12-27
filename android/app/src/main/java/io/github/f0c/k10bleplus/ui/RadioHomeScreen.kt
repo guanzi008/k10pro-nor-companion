@@ -114,6 +114,11 @@ import kotlin.math.min
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RadioHomeScreen(vm: RadioViewModel) {
+    var mirror by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (mirror) {
+        MirrorScreen(vm) { mirror=false }
+        return
+    }
     var showAudioDetail by remember { mutableStateOf(false) }
     var showShortwave by remember { mutableStateOf(false) }
 
@@ -160,6 +165,7 @@ fun RadioHomeScreen(vm: RadioViewModel) {
             TopAppBar(
                 title = { Text("UV-K10 Pro", fontWeight = FontWeight.SemiBold) },
                 actions = {
+                    androidx.compose.material3.TextButton(onClick={mirror=true}) { Text("镜像") }
                     IconButton(onClick = { vm.setShowBleSheet(true) }) {
                         Icon(
                             imageVector = if (bleState.isUsb) Icons.Filled.Usb else if (bleState.isConnected) Icons.Filled.BluetoothConnected else Icons.Filled.BluetoothDisabled,

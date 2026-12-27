@@ -1,6 +1,7 @@
 package io.github.f0c.k10bleplus.ble
 
 import android.annotation.SuppressLint
+import io.github.f0c.k10bleplus.protocol.Mirror
 import android.app.PendingIntent
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -753,9 +754,12 @@ class K10BleManager(private val context: Context) {
             }
             else -> {
                 if (pendingMatch?.invoke(f) == true) {
+                    // Completing on Main.immediate can synchronously submit
+                    // the next LCD page. Retire this request before resuming it.
+                    val completed = pendingDeferred
                     pendingMatch = null
-                    pendingDeferred?.complete(f)
                     pendingDeferred = null
+                    completed?.complete(f)
                 }
             }
         }
@@ -825,7 +829,7 @@ class K10BleManager(private val context: Context) {
                 } catch (e: IOException) {
                     // A telemetry timeout may coexist with a healthy stream.
                     // Keep the CDC reader alive and let the next probe resync.
-                    if (e is UsbReplyTimeout && (optionalName || expectReply in setOf(
+                    if (e is UsbReplyTimeout && (optionalName || expectReply == Stock53.CMD_PANEL + 1 || expectReply in setOf(
                             Stock53.CMD_STATUS + 1, Stock53.CMD_FREQUENCIES + 1,
                             K10Protocol.REP_READ_BATTERY, K10Protocol.REP_READ_RSSI, K10Protocol.REP_AUDIO))) throw e
                     withContext(NonCancellable + Dispatchers.Main.immediate) {
@@ -873,7 +877,7 @@ class K10BleManager(private val context: Context) {
                 val reply = withTimeoutOrNull(wait) { deferred.await() }
                 if (reply != null) {
                     failedHealthChecks = 0
-                    delay(100)
+                    if (expectReply != Stock53.CMD_PANEL + 1) delay(100)
                     check(connection === gatt) { "蓝牙已断开" }
                     return reply
                 }
@@ -984,6 +988,68 @@ class K10BleManager(private val context: Context) {
         }
         check(token == generation) { "手台连接已改变" }
         return status.copy(sides=sides)
+    }
+
+    val linkGeneration: Long get() = generation
+
+    suspend fun mirrorPage(page: Int, key: Int, action: Int, timeout: Long): ByteArray? {
+        checkWorkbench()
+        val seq = ++panelSequence and 255
+        val frame = Mirror.request(sessionId, seq, page, key, action)
+        val body = try {
+            sendCommand(frame, Stock53.CMD_PANEL + 1, timeout).body
+        } catch (e: UsbReplyTimeout) {
+            return null
+        } catch (e: IllegalStateException) {
+            if (!canReadStock || !e.message.orEmpty().startsWith("等待手台回复超时")) throw e
+            return null
+        }
+        return Mirror.reply(body, seq, page, key, action)
+    }
+
+    // Separate from the persisted audio/recording preferences. Explicitly
+    // check the new flag before borrowing the amplifier on older radios.
+    suspend fun mirrorStillOn(token: Long): Boolean {
+        check(token == generation)
+        val body = sendCommand(K10Protocol.makeAudioCommand(2), K10Protocol.REP_AUDIO, 1300L).body
+        return token == generation && body.size == 12 && body[1].toInt()==1 && body[9].toInt() and Mirror.PHONE != 0
+    }
+
+    suspend fun mirrorListen(on: Boolean, token: Long) = audioMutex.withLock {
+        checkWorkbench()
+        check(token == generation)
+        suspend fun request(op: Int): ByteArray {
+            check(token == generation)
+            val flags = if (op == 1) Mirror.PHONE or (if (isUsb) 0 else 0x80) else 0
+            val frame = K10Protocol.packFrame(K10Protocol.CMD_AUDIO,byteArrayOf(op.toByte(),flags.toByte()))
+            val body = sendCommand(frame,K10Protocol.REP_AUDIO,1600L).body
+            check(token == generation && body.size == 12 && body[11].toInt() and Mirror.PHONE != 0) {
+                "手机收听需要更新工作台固件和 NOR 资源"
+            }
+            check(body[0].toInt() == 0) { "手台忙，请退出插件或短波后再试" }
+            return body
+        }
+        if (on) {
+            check(!audioOn && request(2)[1].toInt() == 0) { "电台收音已开启，请先关闭" }
+            delivery.start()
+            lastAudioFrameUptimeMs = 0
+            audioOn = true
+        }
+        try {
+            val result = request(if (on) 1 else 0)
+            check((result[1].toInt() != 0) == on && (!on || result[9].toInt() and Mirror.PHONE != 0)) {
+                "手台未确认收听状态"
+            }
+        } catch (e: Exception) {
+            if (token == generation) {
+                audioOn = false
+                // Stop renewing a possible mute lease after an ambiguous ACK.
+                if (on) runCatching { request(0) }.onFailure { if (token == generation) disconnect() }
+                else disconnect()
+            }
+            throw e
+        }
+        audioOn = on
     }
 
     suspend fun selectSide(side: Int) {

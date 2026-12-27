@@ -6,6 +6,7 @@ import io.github.f0c.k10bleplus.ble.GattWriteFailure
 import io.github.f0c.k10bleplus.ble.UsbRadio
 import io.github.f0c.k10bleplus.ble.writeGattPart
 import io.github.f0c.k10bleplus.protocol.K10Protocol
+import io.github.f0c.k10bleplus.protocol.Mirror
 import io.github.f0c.k10bleplus.protocol.Stock53
 import io.github.f0c.k10bleplus.protocol.UsbCps
 import io.github.f0c.k10bleplus.protocol.matchesReply
@@ -130,6 +131,18 @@ class RadioTransportTest {
                         val info = request(K10Protocol.packFrame(0x4b80, byteArrayOf(-1,0,1,0)))
                         assertEquals(16, info.size)
                         assertEquals(15, info[5].toInt())
+                        suspend fun mirror(seq: Int, page: Int, key: Int = Mirror.READ, flags: Int = 0): ByteArray {
+                            val reply = request(Mirror.request(session, seq, page, key, flags))
+                            return Mirror.reply(reply, seq, page, key, flags)
+                        }
+                        val table = mirror(1,8,flags=Mirror.PROBE)
+                        assertEquals(2,table[3].toInt())
+                        val lcd = ByteArray(1024)
+                        for (page in 0..7) {
+                            val bytes = mirror(2+page,page).copyOfRange(4,132)
+                            assertTrue(Mirror.merge(lcd,page,bytes,table.readU16LE(4+page*2)))
+                        }
+                        assertTrue(lcd.take(128).any { it.toInt()!=0 })
                         val token = byteArrayOf(0x78,0x56,0x34,0x12)
                         suspend fun pair() = checkNotNull(Stock53.frequencies(request(K10Protocol.packFrame(0x07da,token))))
                         assertEquals(43500000L, pair().sides[0].rxFreq10Hz)
@@ -164,6 +177,18 @@ class RadioTransportTest {
                         assertEquals(0,request(K10Protocol.packFrame(0x07d6,sw))[0].toInt())
                         assertEquals(7100000L,request(cmd(0x07d6)).readU32LE(4))
                         assertEquals(0,request(cmd(0x07d6,2))[1].toInt())
+                        assertEquals(Mirror.PHONE, request(K10Protocol.makeAudioCommand(2))[11].toInt())
+                        val phone = request(cmd(K10Protocol.CMD_AUDIO,1,Mirror.PHONE.toByte()))
+                        assertEquals(Mirror.PHONE, phone[9].toInt())
+                        port.inject("audio-open")
+                        assertEquals(1,event(0x07e2)[0].toInt())
+                        port.inject("phone-muted")
+                        port.inject("audio-next")
+                        assertEquals(165,event(0x07e6).size)
+                        assertEquals(20,mirror(40,8).size)
+                        port.inject("audio-close")
+                        assertEquals(0,event(0x07e2)[0].toInt())
+                        assertEquals(0,request(K10Protocol.makeAudioCommand(0))[1].toInt())
                         assertEquals(1,request(K10Protocol.makeAudioCommand(1))[1].toInt())
                         port.inject("audio-open")
                         assertEquals(1,event(0x07e2)[0].toInt())

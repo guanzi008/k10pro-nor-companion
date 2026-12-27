@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from threading import Event
 from xml.etree import ElementTree
 
 from bumble.att import ATT_Error, ErrorCode
@@ -20,6 +21,7 @@ from bumble.transport import open_transport
 
 PACKAGE = "io.github.guanzi008.k10companion"
 ACTIVITY = f"{PACKAGE}/io.github.f0c.k10bleplus.MainActivity"
+finished = Event()
 AUDIO_FRAMES = 300
 ROBOT = None
 FRAME_MS = 40
@@ -199,6 +201,30 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             android.find("A一二三四五六七B",contains=True)
             print("Live A/B 16-byte GB2312 names OK",flush=True)
         print("Battery 7.60 V", flush=True)
+        if options.mirror:
+            android.tap("镜像")
+            android.find("按住 PTT，对着手台麦克风讲话")
+            android.find("MENU")
+            android.find("PTT · 按住讲话")
+            if options.shots:
+                options.shots.mkdir(exist_ok=True,parents=True)
+                (options.shots/"mirror.png").write_bytes(android.run("exec-out","screencap","-p"))
+            node = android.find("手机收听")
+            y0,y1 = map(int,re.findall(r"\d+",node.get("bounds"))[1::2])
+            width = int(android.run("shell","wm","size").decode().splitlines()[-1].split(": ")[1].split("x")[0])
+            mic = android.find("手机麦克风")
+            y = list(map(int,re.findall(r"\d+",mic.get("bounds"))[1::2]))
+            android.run("shell","input","tap",str(width-113),str(sum(y)//2))
+            android.find("请连接专用音频适配线",prefix=True)
+            android.run("shell","input","tap",str(width-113),str((y0+y1)//2))
+            android.find("手机收听 · 手台静音")
+            audio()
+            assert finished.wait(35), "missing audio frames"
+            if options.shots: (options.shots/"listen.png").write_bytes(android.run("exec-out","screencap","-p"))
+            android.tap("‹ 电台")
+            check_display(android)
+            print("Android mirror and speaker switch OK",flush=True)
+            return
         check_side(android,"B","145.37500")
         check_side(android,"A","435.00000")
         if audio:
@@ -271,7 +297,7 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
         if tuned and reply.startswith(b"abcd6400b107"):
             assert int.from_bytes(bytes.fromhex(reply[80:88].decode()),"little")==43501250
             print("Confirmed 435.01250 MHz from live ARM status",flush=True)
-        if reply.startswith(b"abcd1800d907"):
+        if reply.startswith(b"abcd1800d907") and (not options.mirror or request[28:30]!="ff"):
             board.stdin.write(b"wait-side\n")
             await board.stdin.drain()
             assert (await board.stdout.readline()).strip() == b"-"
@@ -327,6 +353,10 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
                 stream_start = asyncio.get_running_loop().time()
                 incoming.put_nowait(("audio-next",link))
             elif request == "audio-open":
+                if options.mirror:
+                    board.stdin.write(b"phone-muted\n")
+                    await board.stdin.drain()
+                    assert (await board.stdout.readline()).strip()==b"-"
                 if ROBOT is not None:
                     board.stdin.write(b"audio-compact\n")
                     await board.stdin.drain()
@@ -345,6 +375,7 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
             elif request == "audio-close":
                 assert not retune or tuned
                 print("Delivered",count,"ARM frames over GATT",flush=True)
+                finished.set()
 
 
 async def run(args):
@@ -354,7 +385,7 @@ async def run(args):
     payload = args.mtu - 3
     fixture = Path(__file__).with_name("arm-ble.py")
     board = await asyncio.create_subprocess_exec(
-        sys.executable, fixture, args.archive.resolve(), args.variant, "--turnaround", *(["--long-name"] if args.long_name else []), *([] if args.preinstalled else ["--install"]),
+        sys.executable, fixture, args.archive.resolve(), args.variant, "--turnaround", *(["--panel"] if args.mirror else []), *(["--long-name"] if args.long_name else []), *([] if args.preinstalled else ["--install"]),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     try:
         async with await open_transport(f"tcp-client:127.0.0.1:{args.hci_port}") as hci:
@@ -452,6 +483,8 @@ if __name__ == "__main__":
     parser.add_argument("--stall-audio-poll", action="store_true")
     parser.add_argument("--drop-long", action="store_true")
     parser.add_argument("--drop-audio-ack", action="store_true")
+    parser.add_argument("--mirror",action="store_true")
+    parser.add_argument("--shots",type=Path)
     parser.add_argument("--preinstalled", action="store_true")
     parser.add_argument("--retune", action="store_true")
     parser.add_argument("--outage", action="store_true")
@@ -468,6 +501,10 @@ if __name__ == "__main__":
     if options.drop_long and (not options.audio or options.mtu != 247 or options.retune):
         parser.error("--drop-long requires --audio at MTU 247 and a fixed carrier")
     FRAME_MS = 70 if options.mtu == 247 and not options.drop_long else 40
+    if options.mirror:
+        options.audio=True
+        AUDIO_FRAMES=32
+        FRAME_MS=40
     if options.robot36:
         if not options.audio or options.retune or options.mtu != 247:
             parser.error("--robot36 requires --audio, MTU 247 and a fixed carrier")

@@ -215,7 +215,7 @@ class K10AudioEngine(private val context: Context) {
         scope.launch {
             for (event in incoming) {
                 synchronized(this@K10AudioEngine) {
-                    if (event.epoch == generation.get() && _wanted.value) {
+                    if (event.epoch == generation.get() && receiving) {
                         if (event.status) onStatusPacket(event.data, event.signal)
                         else onAdpcmFrame(event.data, event.time)
                     }
@@ -289,6 +289,17 @@ class K10AudioEngine(private val context: Context) {
     fun setBoosting(b: Boolean) { _isBoosting.value = b }
     fun setHooked(h: Boolean?) { _hooked.value = h }
 
+    @Volatile private var mirror = false
+    private val playing get() = mirror || _monitor.value
+    private val receiving get() = mirror || _wanted.value
+
+    @Synchronized
+    fun mirrorPlayback(on: Boolean) {
+        if (on == mirror) return
+        mirror = on
+        resetSession()
+    }
+
     fun setMonitor(on: Boolean) {
         _monitor.value = on
         prefs.edit().putBoolean("monitor", on).apply()
@@ -323,11 +334,11 @@ class K10AudioEngine(private val context: Context) {
     }
 
     fun enqueueStatus(body: ByteArray, signalDbm: Int?) {
-        if (_wanted.value) incoming.trySend(Incoming(generation.get(), body, 0, signalDbm, true))
+        if (receiving) incoming.trySend(Incoming(generation.get(), body, 0, signalDbm, true))
     }
 
     fun enqueueAudio(body: ByteArray, arrivedAtMs: Long) {
-        if (_wanted.value) incoming.trySend(Incoming(generation.get(), body, arrivedAtMs, null, false))
+        if (receiving) incoming.trySend(Incoming(generation.get(), body, arrivedAtMs, null, false))
     }
 
     private fun onStatusPacket(body: ByteArray, signalDbm: Int?) {
@@ -429,11 +440,12 @@ class K10AudioEngine(private val context: Context) {
         }
         _level.value = sqrt(sumSq / samples.size).toFloat()
 
-        if (_monitor.value) {
+        if (playing) {
             playback.trySend(Playback(monitorGeneration.get(), samples, gap || missedSilenceSamples > 0,
                 missedSilenceSamples / samples.size))
         }
 
+        if (mirror) return
         recLastAudioUptimeMs = arrivedAtMs
         if (_record.value) {
             val running = wavWriter != null
@@ -698,7 +710,7 @@ class K10AudioEngine(private val context: Context) {
             while (scope.isActive) {
                 val block = if (audioTrack == null) playback.receive() else
                     withTimeoutOrNull(300L) { playback.receive() }
-                if (block == null || block.epoch != monitorGeneration.get() || !_monitor.value) {
+                if (block == null || block.epoch != monitorGeneration.get() || !playing) {
                     releaseAudioTrack()
                     continue
                 }
@@ -709,7 +721,7 @@ class K10AudioEngine(private val context: Context) {
                     // Prebuffer two frames before first playout.
                     delay(if (block.samples.size == 560) 140L else 80L)
                 }
-                if (epoch != monitorGeneration.get() || !_monitor.value) continue
+                if (epoch != monitorGeneration.get() || !playing) continue
                 val pcm = smoother.frame(block.samples, block.gap, block.missing)
                 try {
                     val track = ensureAudioTrack()

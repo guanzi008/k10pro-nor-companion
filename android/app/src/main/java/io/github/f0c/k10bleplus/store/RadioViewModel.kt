@@ -72,6 +72,7 @@ enum class SettingsSource { DEFAULTS, RADIO, FILE }
 class RadioViewModel(application: Application) : AndroidViewModel(application) {
     val ble = K10BleManager(application)
     val audio = K10AudioEngine(application)
+    val mirror = MirrorController(viewModelScope,ble,audio)
     val aprsIs = AprsIsClient()
 
     private val prefs = application.getSharedPreferences("k10_store_prefs", Context.MODE_PRIVATE)
@@ -309,6 +310,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             nextFrequencyProbe = 0L
             nextMeterProbe = 0L
             lastLiveError = null
+            mirror.exit()
+            audio.mirrorPlayback(false)
             audio.resetSession()
             _liveReady.value = false
             _radioGps.value = null
@@ -709,7 +712,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshTelemetryOnce(manual: Boolean = false) {
-        if (!ble.canReadStock || _switchingSide.value != null || refreshing || connectionJob?.isActive == true || _isBusy.value) return
+        if (mirror.active || !ble.canReadStock || _switchingSide.value != null || refreshing || connectionJob?.isActive == true || _isBusy.value) return
         if (ble.hasRecentAudioTraffic || audio.streamState.value == AudioStreamState.Starting) return
         val generation = connectionGeneration
         refreshing = true
