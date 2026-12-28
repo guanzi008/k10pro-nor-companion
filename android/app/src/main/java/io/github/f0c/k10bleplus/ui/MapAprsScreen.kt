@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -82,6 +83,7 @@ import io.github.f0c.k10bleplus.ui.theme.K10Purple
 import io.github.f0c.k10bleplus.ui.theme.K10Red
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
+import io.github.f0c.k10bleplus.protocol.MapCoords
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import java.text.SimpleDateFormat
@@ -106,20 +108,6 @@ fun MapAprsScreen(vm: RadioViewModel, target:Int, focusPass:SatellitePass?, choo
         topBar = {
             if(!compact)TopAppBar(
                 title = { Text("APRS", fontWeight = FontWeight.SemiBold) },
-                navigationIcon = {
-                    Row(
-                        modifier = Modifier
-                            .padding(start = 12.dp)
-                            .clip(RoundedCornerShape(50))
-                            .clickable { vm.setShowBleSheet(true) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(if (bleState.isConnected) K10Green else Color.Gray))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if(bleState.isUsb)"USB" else if (bleState.isConnected) stringResource(R.string.ble_short_on) else "蓝牙", style = MaterialTheme.typography.labelMedium)
-                    }
-                },
                 actions = {
                     if (bleState.isConnected) {
                         IconButton(onClick = { vm.syncRadioAprsLog() }, enabled = !isBusy) {
@@ -168,6 +156,12 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
     var selectedStation by remember { mutableStateOf<String?>(null) }
     var mapViewRef by remember { mutableStateOf<MapView?>(null) }
 
+    val domestic by vm.domestic.collectAsState()
+    fun point(lat:Double,lon:Double):GeoPoint {
+        val (y,x)=MapCoords.project(lat,lon,domestic)
+        return GeoPoint(y,x)
+    }
+    val source=if(domestic)GaodeTiles else TileSourceFactory.MAPNIK
     val site by vm.satelliteObserver.collectAsState()
     val catalog by vm.satellites.collectAsState()
     val passes by vm.upcomingPasses.collectAsState()
@@ -187,14 +181,14 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
     val crossing=remember(current,next){
         if(current!=null && next!=null)SatelliteEngine.groundTrack(current,next.aosMs,next.losMs) else emptyList()
     }
-    LaunchedEffect(mapViewRef,target,sub!=null,site!=null && target==0) {
+    LaunchedEffect(mapViewRef,target,domestic,sub!=null,site!=null && target==0) {
         mapViewRef?.controller?.let{controller->
             if(sub!=null){
                 controller.setZoom(2.5)
-                controller.setCenter(GeoPoint(sub.lat,sub.lon))
+                controller.setCenter(point(sub.lat,sub.lon))
             }else if(target==0){
                 controller.setZoom(11.0)
-                controller.setCenter(GeoPoint(site?.lat?:phoneLat,site?.lon?:phoneLon))
+                controller.setCenter(point(site?.lat?:phoneLat,site?.lon?:phoneLon))
             }
         }
     }
@@ -205,6 +199,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=10.dp),
             horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected=domestic,onClick={vm.setDomestic(!domestic)},label={Text(if(domestic)"高德地图 ⇄" else "OpenStreetMap ⇄")})
             FilterChip(selected=target==0,onClick={choose(0)},label={Text("仅台站")})
             catalog.distinctBy{it.noradId}.sortedBy {if(it.noradId==48274)0 else 1}.forEach { sat ->
                 FilterChip(selected=sat.noradId==target,onClick={choose(sat.noradId)},
@@ -224,7 +219,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
             }
             if(next!=null && sub!=null && site!=null)TextButton(onClick={pass(next)}){Text("过境指向")}
             else if(sub==null)TextButton(onClick=vm::refreshSatelliteTles,enabled=!updating){Text("更新轨道")}
-            else TextButton(onClick={mapViewRef?.controller?.animateTo(GeoPoint(sub.lat,sub.lon))}){Text("移到卫星")}
+            else TextButton(onClick={mapViewRef?.controller?.animateTo(point(sub.lat,sub.lon))}){Text("移到卫星")}
         }
     Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
         AndroidView(
@@ -234,20 +229,21 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
                     // The view can temporarily detach during Compose remeasurement.
                     // Only AndroidView.onRelease owns final disposal.
                     setDestroyMode(false)
-                    setTileSource(TileSourceFactory.MAPNIK)
+                    setTileSource(source)
                     setMultiTouchControls(true)
                     controller.setZoom(11.0)
-                    controller.setCenter(GeoPoint(phoneLat, phoneLon))
+                    controller.setCenter(point(phoneLat, phoneLon))
                     mapViewRef = this
                 }
             },
             onRelease = { it.onDetach() },
             update = { map ->
+                if(map.tileProvider.tileSource!=source)map.setTileSource(source)
                 map.overlays.clear()
                 for((segments,ink) in listOf(track to 0xff2168d0.toInt(),crossing to 0xffff772a.toInt())){
                     segments.filter { it.size>=2 }.forEach { segment->
                         map.overlays.add(Polyline(map).apply {
-                            setPoints(segment.map{GeoPoint(it.lat,it.lon)})
+                            setPoints(segment.map{point(it.lat,it.lon)})
                             outlinePaint.color=ink
                             outlinePaint.strokeWidth=if(segments===crossing)9f else 5f
                         })
@@ -255,7 +251,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
                 }
                 site?.let { observer->
                     map.overlays.add(Marker(map).apply {
-                        position=GeoPoint(observer.lat,observer.lon)
+                        position=point(observer.lat,observer.lon)
                         title=if(observer.radio)"手台位置" else "手机位置"
                         setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_BOTTOM)
                         setTextIcon(if(observer.radio)"手台" else "本机")
@@ -265,7 +261,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
                     val lat = pkt.latitude ?: return@forEach
                     val lon = pkt.longitude ?: return@forEach
                     val marker = Marker(map).apply {
-                        position = GeoPoint(lat, lon)
+                        position = point(lat, lon)
                         title = pkt.mapDisplayName
                         snippet = pkt.mapText
                         setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
@@ -278,7 +274,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
                 }
                 if(sub!=null){
                     map.overlays.add(Marker(map).apply{
-                        position=GeoPoint(sub.lat,sub.lon)
+                        position=point(sub.lat,sub.lon)
                         title=selected.satelliteName
                         setTextIcon("◆ "+selected.shortName)
                         setOnMarkerClickListener { _, _ -> if(next!=null && site!=null)pass(next);true }
@@ -321,12 +317,12 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
                 }
             }
 
-            Text("© OpenStreetMap contributors",Modifier.background(Color(0xda101721),RoundedCornerShape(4.dp)).padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Ink)
+            Text(if(domestic)"© 高德地图" else "© OpenStreetMap contributors",Modifier.background(Color(0xda101721),RoundedCornerShape(4.dp)).padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Ink)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FloatingActionButton(
                     onClick = {
                         vm.refreshPhoneLocation()
-                        mapViewRef?.controller?.animateTo(GeoPoint(site?.lat?:phoneLat,site?.lon?:phoneLon))
+                        mapViewRef?.controller?.animateTo(point(site?.lat?:phoneLat,site?.lon?:phoneLon))
                     },
                     modifier = Modifier.size(44.dp)
                 ) {
@@ -338,7 +334,8 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
                     tonalElevation = 4.dp,
                     modifier = Modifier.clickable {
                         val center = mapViewRef?.mapCenter
-                        vm.connectAprsIs(centerLat = center?.latitude ?: phoneLat, centerLon = center?.longitude ?: phoneLon)
+                        val pos=center?.let{MapCoords.unproject(it.latitude,it.longitude,domestic)}
+                        vm.connectAprsIs(centerLat = pos?.first ?: phoneLat, centerLon = pos?.second ?: phoneLon)
                     }
                 ) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -448,13 +445,7 @@ private fun AprsMessagesBody(vm: RadioViewModel) {
             }
         }
 
-        // The radio refuses 0x02DD: its APRS transmitter is an overlay app
-        Text(
-            stringResource(R.string.aprs_tx_on_radio),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(14.dp)
-        )
+        Box(Modifier.heightIn(max=295.dp).verticalScroll(rememberScrollState())){RfControls(vm,true)}
     }
 }
 
@@ -472,16 +463,20 @@ private fun AprsTncBody(vm: RadioViewModel) {
     val isRx by vm.aprsIs.rxCount.collectAsState()
     val isGated by vm.aprsIs.gatedCount.collectAsState()
     val isErr by vm.aprsIs.lastError.collectAsState()
+    val loginError by vm.loginError.collectAsState()
     val aprsCfg by vm.aprsConfig.collectAsState()
+    val loginPasscode by vm.pass.collectAsState()
+    val radius by vm.aprsIsRadiusKm.collectAsState()
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Surface(shape=RoundedCornerShape(14.dp),tonalElevation=2.dp){RfControls(vm,false)}
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(stringResource(R.string.aprs_rf_frames))
+                    Text("射频报文")
                     Text("RX $rxCount / TX $txCount", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
@@ -491,7 +486,7 @@ private fun AprsTncBody(vm: RadioViewModel) {
                 ) {
                     Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.aprs_sync_radio_log))
+                    Text("读取手台 APRS 记录")
                 }
             }
         }
@@ -500,7 +495,7 @@ private fun AprsTncBody(vm: RadioViewModel) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("APRS-IS (:14580)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.aprs_igate_toggle), modifier = Modifier.weight(1f))
+                    Text("射频接收转发到 APRS-IS", modifier = Modifier.weight(1f))
                     Switch(checked = igateEnabled, onCheckedChange = { vm.setIgateEnabled(it) })
                 }
                 OutlinedTextField(
@@ -511,26 +506,38 @@ private fun AprsTncBody(vm: RadioViewModel) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                var loginPasscode by remember { mutableStateOf("") }
+                OutlinedTextField(igateServer,vm::setIgateServer,label={Text("服务器 · auto 自动选择")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Text("接收半径 ${radius} km",Modifier.weight(1f))
+                    TextButton(onClick={vm.setAprsIsRadiusKm((radius-25).coerceAtLeast(25))}){Text("−25")}
+                    TextButton(onClick={vm.setAprsIsRadiusKm((radius+25).coerceAtMost(500))}){Text("+25")}
+                }
                 OutlinedTextField(
                     value = loginPasscode,
-                    onValueChange = { loginPasscode = it.take(5) },
+                    onValueChange = vm::setPass,
                     label = { Text("APRS-IS 登录口令（可留空旁听）") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text("登录口令加密保存在本机。修改服务器地址后需重新输入。",style=MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(stringResource(R.string.aprs_is_stats))
                     Text("$isGated / $isRx", fontFamily = FontFamily.Monospace)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Server")
+                    Text("登录状态")
                     Text(
-                        if (isState == AprsIsState.LOGGED) "${if (isVerified) "Verified" else "Read-only"} · $igateServer" else isState.name,
+                        when(isState){
+                            AprsIsState.LOGGED->if(isVerified)"已验证 · $igateServer" else "只接收 · $igateServer"
+                            AprsIsState.CONNECTING->"连接中"
+                            AprsIsState.OFF->"未连接"
+                        },
                         color = if (isState == AprsIsState.LOGGED) K10Green else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                if(igateEnabled && !isVerified)Text("登录验证通过后，才会向服务器转发射频报文。",style=MaterialTheme.typography.bodySmall)
+                if(!loginError.isNullOrEmpty())Text(loginError!!,color=K10Red)
                 if (!isErr.isNullOrEmpty()) {
                     Text(isErr!!, style = MaterialTheme.typography.bodySmall, color = K10Red)
                 }
@@ -539,7 +546,7 @@ private fun AprsTncBody(vm: RadioViewModel) {
                         Text(if (isState == AprsIsState.LOGGED) stringResource(R.string.reconnect) else stringResource(R.string.connect))
                     }
                     if (isState != AprsIsState.OFF) {
-                        OutlinedButton(onClick = { vm.aprsIs.disconnect() }) {
+                        OutlinedButton(onClick = { vm.stopAprsIs() }) {
                             Text(stringResource(R.string.disconnect), color = K10Red)
                         }
                     }

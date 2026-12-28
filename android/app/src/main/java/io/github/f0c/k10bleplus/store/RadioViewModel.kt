@@ -10,7 +10,9 @@ import android.os.Bundle
 import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.f0c.k10bleplus.aprs.AprsIsClient
+import io.github.f0c.k10bleplus.aprs.*
+import io.github.f0c.k10bleplus.protocol.RadioAprs
+import io.github.f0c.k10bleplus.protocol.RadioRelay
 import io.github.f0c.k10bleplus.audio.ActiveSatelliteTag
 import io.github.f0c.k10bleplus.audio.AudioStreamState
 import io.github.f0c.k10bleplus.audio.K10AudioEngine
@@ -156,7 +158,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private val _tncTxCount = MutableStateFlow(0)
     val tncTxCount: StateFlow<Int> = _tncTxCount.asStateFlow()
 
-    private val _igateEnabled = MutableStateFlow(false)
+    private val _igateEnabled = MutableStateFlow(prefs.getBoolean("igate_enabled",false))
     val igateEnabled: StateFlow<Boolean> = _igateEnabled.asStateFlow()
 
     private val _igateCallsign = MutableStateFlow(prefs.getString("igate_call", "") ?: "")
@@ -268,7 +270,162 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         }
     )
 
+    private val _pass=MutableStateFlow(LoginSecret.read(prefs))
+    val pass=_pass.asStateFlow()
+    private val _background=MutableStateFlow(prefs.getBoolean("background",false))
+    val background=_background.asStateFlow()
+    private val _full=MutableStateFlow(false)
+    val full=_full.asStateFlow()
+    private val _rfConfig=MutableStateFlow<RadioAprs?>(null)
+    val rfConfig=_rfConfig.asStateFlow()
+    private val _rfNote=MutableStateFlow("连接手台后读取 APRS 配置")
+    val rfNote=_rfNote.asStateFlow()
+    private val _domestic=MutableStateFlow(prefs.getBoolean("gaode",true))
+    val domestic=_domestic.asStateFlow()
+    private val relay=RadioRelay()
+    private var txJob:Job?=null
+    private var rfEpoch=0
+    private var profileJob:Job?=null
+    private var uncertain=false
+    private var nextMessage=prefs.getInt("message_id",0)
+    private var networkRestored=false
+    private val _loginError=MutableStateFlow<String?>(null)
+    val loginError=_loginError.asStateFlow()
+    private val settingsListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key->
+        if(key=="background")_background.value=prefs.getBoolean(key,false)
+    }
+    fun setDomestic(on:Boolean){_domestic.value=on;prefs.edit().putBoolean("gaode",on).apply()}
+    fun setPass(raw:String){
+        if(raw.length>5 || raw.any{it !in '0'..'9'})return
+        if(raw==_pass.value)return
+        if(aprsIs.state.value!=AprsIsState.OFF)stopAprsIs()
+        _pass.value=raw
+        runCatching{LoginSecret.save(prefs,raw)}.onFailure{appendLog("系统密钥不可用，口令仅本次有效")}
+    }
+    fun setBackground(on:Boolean){
+        val app=getApplication<Application>()
+        val intent=android.content.Intent(app,AprsBackground::class.java)
+        try{
+            if(on)app.startForegroundService(intent) else app.stopService(intent)
+            prefs.edit().putBoolean("background",on).apply()
+            _background.value=on
+        }catch(e:RuntimeException){
+            _background.value=false
+            appendLog("无法开启后台服务，请检查附近设备权限")
+        }
+    }
+    fun restoreBackground(){
+        if(background.value)setBackground(true)
+        if(!networkRestored && prefs.getBoolean("is_wanted",false) && aprsIs.state.value==AprsIsState.OFF)
+            connectAprsIs()
+        networkRestored=true
+    }
+    fun stopAprsIs(){
+        prefs.edit().putBoolean("is_wanted",false).apply()
+        aprsIs.disconnect()
+    }
+    private fun stationKey(config:RadioAprs)=(if(ble.isUsb)"USB" else ble.lastDeviceAddress.value)+"|"+config.call
+    fun setFull(on:Boolean){
+        rfEpoch++
+        if(on){
+            val conf=rfConfig.value?:return
+            try{conf.validate()}catch(e:Exception){_rfNote.value=e.message.orEmpty();return}
+            prefs.edit().putString("full_station",stationKey(conf)).apply()
+        }
+        _full.value=on
+        prefs.edit().putBoolean("full_aprs",on).apply()
+        _rfNote.value=if(on)if(rfConfig.value?.autoReply==0)"全功能已开启 · 自动回执和数字中继" else "全功能已开启 · 由机身自动回复，应用只做数字中继" else "已关闭自动回执和数字中继"
+    }
+    fun loadAprs(){
+        if(!ble.canReadStock || profileJob?.isActive==true)return
+        if(ble.usingSlots || audio.wanted.value || mirror.active){
+            _rfNote.value="请先结束收音或等待镜像退出，再读配置"
+            return
+        }
+        val generation=connectionGeneration
+        profileJob=viewModelScope.launch{
+            _rfConfig.value=null
+            _full.value=false
+            _rfNote.value="正在读取手台呼号、路径和前导…"
+            try{
+                val cfg=RadioAprs.read(ble.readFlash(0x1e000,104))
+                if(generation!=connectionGeneration)return@launch
+                cfg.validate()
+                val wanted=prefs.getBoolean("full_aprs",false)
+                _full.value=wanted && stationKey(cfg)==prefs.getString("full_station",null)
+                _rfConfig.value=cfg
+                _aprsConfig.value=K10AprsConfig(callsign=cfg.call.substringBefore('-'),ssid=cfg.call.substringAfter('-',"0").toInt())
+                _rfNote.value=when{
+                    wanted && stationKey(cfg)!=prefs.getString("full_station",null)->"设备或呼号已变化，请重新确认全功能"
+                    cfg.autoReply!=0->"请先关闭机身自动回复，避免重复回执"
+                    full.value->"全功能已恢复 · "+cfg.call
+                    else->"手台 APRS 配置已读取"
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){if(generation==connectionGeneration)_rfNote.value=e.message?:"读取 APRS 设置失败"}
+        }
+    }
+    private fun autoReady(config:RadioAprs)=full.value && stationKey(config)==prefs.getString("full_station",null)
+    private fun maybeRelay(frame:ByteArray){
+        val cfg=rfConfig.value?:return
+        if(!autoReady(cfg) || !canTransmit() || txJob?.isActive==true)return
+        val action=runCatching{relay.response(cfg,frame,android.os.SystemClock.elapsedRealtime())}.getOrNull()?:return
+        transmit(action,true)
+    }
+    private fun canTransmit()=ble.canReadStock && liveReady.value && !ble.usingSlots && !_isBusy.value &&
+        !ble.audioOn && !mirror.active && !tracker.tracking.value && !uncertain &&
+        ble.lastStockStatus?.control==0 && _shortwave.value?.active!=true
+    fun sendMessage(to:String,text:String){
+        try{
+            val cfg=checkNotNull(rfConfig.value){"请先读取手台 APRS 配置"}
+            val id=((nextMessage+1)%100000)
+            val frame=cfg.message(to,text,id.toString())
+            nextMessage=id
+            prefs.edit().putInt("message_id",id).apply()
+            transmit(frame,false)
+        }catch(e:Exception){_rfNote.value=e.message.orEmpty()}
+    }
+    fun sendBeacon(){
+        try{
+            val cfg=checkNotNull(rfConfig.value){"请先读取手台 APRS 配置"}
+            updateSatelliteObserver()
+            val obs=checkNotNull(satelliteObserver.value){"等待手台或手机有效定位"}
+            transmit(cfg.beacon(obs.lat,obs.lon),false)
+        }catch(e:Exception){_rfNote.value=e.message.orEmpty()}
+    }
+    private fun transmit(frame:ByteArray,automatic:Boolean){
+        if(txJob?.isActive==true||!canTransmit()){
+            if(!automatic)_rfNote.value=if(uncertain)"上次发射结果未知，请重连后再试" else "请先退出收音、调频、镜像或写频，再发送"
+            return
+        }
+        val epoch=rfEpoch
+        val config=rfConfig.value?:return
+        val owner=connectionGeneration
+        fun allowed()=owner==connectionGeneration && epoch==rfEpoch && config==rfConfig.value &&
+            canTransmit() && (!automatic || autoReady(config))
+        txJob=viewModelScope.launch {
+            if(automatic)delay(650)
+            if(!allowed())return@launch
+            _rfNote.value="等待手台发射回执…"
+            try{
+                ble.sendAprsFrame(frame,::allowed)
+                if(owner!=connectionGeneration)return@launch
+                _tncTxCount.value++
+                Ax25Aprs.decodeAX25(frame,AprsDirection.TX)?.let { addPacket(it) }
+                _rfNote.value="手台已接受发射 · 等待对方接收"
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                if(owner==connectionGeneration){
+                    uncertain=e.message.orEmpty().contains("超时") || e.message.orEmpty().contains("回执长度")
+                    _rfNote.value=if(uncertain)"发射未确认，未重发。请重连后再试" else e.message.orEmpty()
+                    appendLog("APRS · "+_rfNote.value)
+                }
+            }
+        }
+    }
+
     init {
+        prefs.registerOnSharedPreferenceChangeListener(settingsListener)
         ble.onLog = { appendLog(it) }
         ble.onAudioStatus = { body ->
             if (body.size >= 12) body.readU16LE(8).takeIf { it in 400..1000 }?.let {
@@ -289,6 +446,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             val pkt = Ax25Aprs.decodeAX25(ax25, AprsDirection.RX)
             if (pkt != null) {
                 _tncRxCount.value += 1
+                val owner=connectionGeneration
+                viewModelScope.launch { if(owner==connectionGeneration)maybeRelay(ax25) }
                 addPacket(pkt)
                 if (_igateEnabled.value) {
                     aprsIs.gateRfPacket(pkt, effectiveIgateCallsign())
@@ -310,7 +469,13 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             nextFrequencyProbe = 0L
             nextMeterProbe = 0L
             lastLiveError = null
-            mirror.exit()
+            rfEpoch++
+            profileJob?.cancel()
+            _rfConfig.value=null
+            _full.value=false
+            _rfNote.value="等待重新连接手台"
+            uncertain=false
+            mirror.disconnected(ble.retrying.value)
             audio.mirrorPlayback(false)
             audio.resetSession()
             _liveReady.value = false
@@ -375,14 +540,22 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setIgateEnabled(enabled: Boolean) {
         _igateEnabled.value = enabled
+        prefs.edit().putBoolean("igate_enabled",enabled).apply()
     }
 
     fun setIgateCallsign(call: String) {
-        _igateCallsign.value = call.uppercase(Locale.US)
+        val value=call.uppercase(Locale.US)
+        if(value==igateCallsign.value)return
+        if(aprsIs.state.value!=AprsIsState.OFF)stopAprsIs()
+        _igateCallsign.value = value
         prefs.edit().putString("igate_call", _igateCallsign.value).apply()
     }
 
     fun setIgateServer(server: String) {
+        if(igateServer.value==server)return
+        // Never send a previously stored passcode to a new host.
+        if(aprsIs.state.value!=AprsIsState.OFF)stopAprsIs()
+        setPass("")
         _igateServer.value = server
         prefs.edit().putString("igate_server", server).apply()
     }
@@ -476,6 +649,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             readRadioSettingsInternal(silent = true)
         }
         if (liveReady.value && audio.wanted.value) startAudioStreamNow()
+        if (prefs.getBoolean("full_aprs",false)) {
+            while(ble.canReadStock && (audio.wanted.value || mirror.active || ble.usingSlots))delay(700)
+            if(ble.canReadStock && rfConfig.value==null)loadAprs()
+        }
     }
 
     private fun observerPosition(): Pair<Double, Double> =
@@ -561,18 +738,29 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     private var shortwaveJob: Job? = null
 
+    private val _swBusy=MutableStateFlow(false)
+    val swBusy=_swBusy.asStateFlow()
+
     fun readShortwave() {
-        shortwaveJob?.cancel()
-        shortwaveJob = viewModelScope.launch {
-            try { _shortwave.value = ble.shortwave() }
-            catch (e: Exception) { _statusBanner.value = "短波状态 · ${e.message}" }
+        if(shortwaveJob?.isActive==true)return
+        _swBusy.value=true
+        _statusBanner.value=null
+        shortwaveJob=viewModelScope.launch {
+            try {
+                _shortwave.value=ble.shortwave()
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){_statusBanner.value="短波状态 · ${e.message}"}
+            finally{_swBusy.value=false}
         }
     }
 
     fun tuneShortwave(hz: Long, mode: Int, bfo: Int, filter: Int, att: Int, volume: Int) {
         if (shortwaveJob?.isActive == true) return
+        _swBusy.value=true
+        _statusBanner.value=null
         shortwaveJob = viewModelScope.launch {
             try {
+                check(!tracker.tracking.value){"请先停止卫星跟踪"}
                 require(mode in 1..3 && hz in 150000..30000000) { "请输入有效的短波频率" }
                 require(bfo in -15880..15880 && filter in 0..255 && att in 0..37 && volume in 0..63) { "短波参数超出范围" }
                 if (mode == 1) require(hz % 1000 == 0L) { "AM 使用 1 kHz 步进" }
@@ -582,23 +770,27 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     audio.resetSession()
                     audio.setStreamState(AudioStreamState.Off)
                 }
-                if (tuningJob?.isActive == true) restoreSavedChannel()
+                if (tuningJob?.isActive == true || ble.lastStockStatus?.control==1) restoreSavedChannel()
                 val body = java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                     .put(1).put(mode.toByte()).putInt(hz.toInt()).putShort(bfo.toShort())
                     .put(filter.toByte()).put(att.toByte()).put(volume.toByte()).put(0).array()
-                _shortwave.value = ble.shortwave(body)
-            } catch (e: Exception) {
+                val result=ble.shortwave(body)
+                _shortwave.value=result
+                check(result.present && result.active && result.mode==mode && result.hz==hz){"芯片未确认当前频率"}
+            } catch(e:CancellationException){throw e}
+            catch (e: Exception) {
                 _statusBanner.value = "短波调谐失败 · ${e.message}"
-            }
+            } finally{_swBusy.value=false}
         }
     }
 
     fun closeShortwave() {
         val pending = shortwaveJob
-        viewModelScope.launch {
+        val owner=connectionGeneration
+        shortwaveJob=viewModelScope.launch {
             pending?.join()
-            if (_liveReady.value && _shortwave.value?.active == true) {
-                try { _shortwave.value = ble.shortwave(byteArrayOf(2)) }
+            if (owner==connectionGeneration && _liveReady.value && (_shortwave.value?.active==true || ble.lastStockStatus?.control==2)) {
+                try { _shortwave.value = ble.shortwave(byteArrayOf(2)); applyLiveStatus(ble.readLiveStatus()) }
                 catch (e: Exception) { _statusBanner.value = e.message }
             }
         }
@@ -712,7 +904,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshTelemetryOnce(manual: Boolean = false) {
-        if (mirror.active || !ble.canReadStock || _switchingSide.value != null || refreshing || connectionJob?.isActive == true || _isBusy.value) return
+        if (ble.usingSlots || shortwaveJob?.isActive==true || mirror.active || !ble.canReadStock || _switchingSide.value != null || refreshing || connectionJob?.isActive == true || _isBusy.value) return
         if (ble.hasRecentAudioTraffic || audio.streamState.value == AudioStreamState.Starting) return
         val generation = connectionGeneration
         refreshing = true
@@ -1153,13 +1345,19 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - APRS Actions
 
-    fun connectAprsIs(passcode: String = "", centerLat: Double? = null, centerLon: Double? = null) {
+    fun connectAprsIs(passcode: String = pass.value, centerLat: Double? = null, centerLon: Double? = null) {
         val call = effectiveIgateCallsign()
         val (latitude, longitude) = observerPosition()
         try {
+            require(RadioAprs.validCall(call) && call.substringBefore('-')!="N0CALL"){"请先填写 APRS-IS 登录呼号"}
+            _loginError.value=null
             aprsIs.connect(_igateServer.value, call, centerLat ?: latitude, centerLon ?: longitude,
                 _aprsIsRadiusKm.value, passcode.trim())
+            // Persist the resolved callsign, including when it came from NOR.
+            _igateCallsign.value=call
+            prefs.edit().putString("igate_call",call).putBoolean("is_wanted",true).apply()
         } catch (e: IllegalArgumentException) {
+            _loginError.value=e.message
             _statusBanner.value = e.message
         }
     }
@@ -1276,6 +1474,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        prefs.unregisterOnSharedPreferenceChangeListener(settingsListener)
         super.onCleared()
         pollingJob?.cancel()
         connectionJob?.cancel()

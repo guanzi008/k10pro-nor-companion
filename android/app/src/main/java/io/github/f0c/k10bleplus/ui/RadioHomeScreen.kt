@@ -169,14 +169,8 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
             TopAppBar(
                 title = { Text("UV-K10 Pro", fontWeight = FontWeight.SemiBold) },
                 actions = {
+                    TextButton(onClick={showShortwave=true;vm.readShortwave()},enabled=ready && !isBusy){Text("短波")}
                     androidx.compose.material3.TextButton(onClick=showMirror) { Text("镜像") }
-                    IconButton(onClick = { vm.setShowBleSheet(true) }) {
-                        Icon(
-                            imageVector = if (bleState.isUsb) Icons.Filled.Usb else if (bleState.isConnected) Icons.Filled.BluetoothConnected else Icons.Filled.BluetoothDisabled,
-                            contentDescription = if (bleState.isUsb) "USB" else "BLE",
-                            tint = if (bleState.isConnected) K10Green else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
             )
         }
@@ -189,29 +183,8 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Connection Status Card
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(if (bleState.isConnected) K10Green else Color.Gray))
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(bleStateText(bleState), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (bleState.isConnected) "UV-K10 Pro" else stringResource(R.string.radio_tap_connect_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(onClick = { vm.setShowBleSheet(true) }) {
-                            Text(if (bleState.isConnected) stringResource(R.string.manage) else stringResource(R.string.connect))
-                        }
-                    }
-                    if (!banner.isNullOrEmpty()) {
-                        Text(banner!!, style = MaterialTheme.typography.bodySmall, color = K10Blue)
-                    }
-                }
-            }
+            if (!banner.isNullOrEmpty()) Text(banner!!,style=MaterialTheme.typography.bodySmall,color=K10Blue)
+            if (!bleState.isConnected) Text("请从顶部连接手台",color=K10Orange)
 
             // 2. Dual-VFO Radio Screen Card
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
@@ -471,9 +444,9 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
         }
     }
     if (showShortwave) {
+        androidx.compose.runtime.DisposableEffect(vm){onDispose { vm.closeShortwave() }}
         ShortwaveDialog(vm) {
             showShortwave = false
-            vm.closeShortwave()
         }
     }
 }
@@ -482,6 +455,7 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
 private fun ShortwaveDialog(vm: RadioViewModel, close: () -> Unit) {
     val state by vm.shortwave.collectAsState()
     val banner by vm.statusBanner.collectAsState()
+    val tuning by vm.swBusy.collectAsState()
     var frequency by remember { mutableStateOf("7.100") }
     var mode by remember { mutableStateOf(1) }
     var bfo by remember { mutableStateOf("0") }
@@ -494,12 +468,20 @@ private fun ShortwaveDialog(vm: RadioViewModel, close: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(when (state?.present) {
-                    null -> "读取短波芯片状态…"
+                    null -> if(tuning)"正在检测短波芯片…" else "未收到短波状态，请重新检测"
                     false -> "手台未检测到 Si4732"
                     true -> if (state?.active == true) String.format(Locale.US, "%.6f MHz · RSSI %d / SNR %d",
                         state!!.hz / 1e6, state!!.rssi, state!!.snr) else "已就绪 · 声音从手台扬声器播放"
                 })
+                if (state?.present!=true) {
+                    TextButton(onClick=vm::readShortwave,enabled=!tuning){Text("重新检测")}
+                }
                 if (state?.present == true) {
+                    Text("声音由手台扬声器播放。调谐会结束电台收音和临时调频。",style=MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        TextButton(onClick={frequency="7.100";mode=1;bandwidth=255}){Text("7.100 AM")}
+                        TextButton(onClick={frequency="14.270";mode=3;bandwidth=255}){Text("14.270 USB")}
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         listOf("AM", "LSB", "USB").forEachIndexed { i, name ->
                             FilterChip(selected = mode == i + 1, label = { Text(name) }, onClick = {
@@ -533,7 +515,7 @@ private fun ShortwaveDialog(vm: RadioViewModel, close: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(enabled = state?.present == true && frequency.toDoubleOrNull()?.isFinite() == true,
+            TextButton(enabled = !tuning && state?.present == true && frequency.toDoubleOrNull()?.isFinite() == true,
                 onClick = {
                     vm.tuneShortwave(kotlin.math.round((frequency.toDoubleOrNull() ?: 0.0) * 1e6).toLong(),
                         mode, if (mode == 1) 0 else bfo.toIntOrNull() ?: Int.MAX_VALUE,
