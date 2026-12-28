@@ -50,19 +50,17 @@ internal fun CompactButton(label:String,enabled:Boolean=true,primary:Boolean=fal
 private fun Connections(vm:RadioViewModel,ui:InstallerUi,tab:String,compact:Boolean) {
     val state by vm.ble.state.collectAsState()
     val busy by vm.isBusy.collectAsState()
-    val maintenance=tab=="slots" || tab=="fw"
+    val retrying by vm.ble.retrying.collectAsState()
+    val maintenance=tab=="slots"
     var usb by rememberSaveable { mutableStateOf(false) }
     val installing=ui.linked || ui.port!=null
     val connected=installing || state.isConnected
     val connecting=state is BleConnectionState.Connecting && !installing
     val mode=if(installing || state.isUsb)"有线 USB" else "蓝牙"
     val enabled=!ui.busy && !busy
-    LaunchedEffect(state,ui.linked,maintenance) {
-        when {
-            maintenance || ui.linked -> usb=true
-            state.isConnected -> usb=state.isUsb
-            !state.isUsb && state !is BleConnectionState.Error -> usb=false
-        }
+    LaunchedEffect(state,ui.linked) {
+        if(installing || state.isUsb) usb=true
+        else if(state.isConnected || connecting) usb=false
     }
     val title: @Composable ()->Unit={
         Row(verticalAlignment=Alignment.CenterVertically) {
@@ -80,6 +78,7 @@ private fun Connections(vm:RadioViewModel,ui:InstallerUi,tab:String,compact:Bool
             Text(when{
                 ui.busy->"传输中 · USB"
                 connected->"已连接 · $mode"
+                retrying->"蓝牙重连中"
                 connecting->"正在连接"
                 state is BleConnectionState.Error->"连接失败"
                 else->"未连接"
@@ -100,22 +99,31 @@ private fun Connections(vm:RadioViewModel,ui:InstallerUi,tab:String,compact:Bool
                     }
                 }
             }
-            CompactButton(if(connected && !installing && (!maintenance || !usb) && usb==state.isUsb)"管理" else "连接",
-                enabled && (!connecting || (usb && !state.isUsb)) && !(installing && usb) && (!maintenance || ui.ready),true) {
+            val same=connected && usb==(installing || state.isUsb)
+            CompactButton(when {
+                same && !usb -> "管理"
+                same -> "已连接"
+                connected -> "切换"
+                else -> "连接"
+            }, enabled && !(same && usb) && (!connecting || (usb && !state.isUsb)) &&
+                    (!maintenance || !usb || ui.ready),true) {
                 when {
-                    maintenance && usb -> {
-                        ui.script("window.connectForSlots?.()")
-                    }
-                    usb && !state.isUsb -> vm.ble.connectUsb()
+                    maintenance && usb -> ui.connect(true)
+                    usb -> vm.ble.connectUsb()
                     else -> {
-                        if(installing)ui.connect(false)
+                        if(installing)ui.detach(vm)
+                        if(state.isUsb)vm.ble.disconnect()
                         vm.setShowBleSheet(true)
                     }
                 }
             }
-            CompactButton("断开",enabled && (connected || connecting)) {
+            CompactButton("断开",enabled && (connected || connecting || retrying)) {
                 vm.mirror.talk(false)
-                if(installing)ui.connect(false) else vm.ble.disconnect()
+                if(installing) {
+                    val shared=ui.port?.shared==true
+                    ui.connect(false)
+                    if(shared)vm.ble.disconnect()
+                } else vm.ble.disconnect()
             }
         }
     }
@@ -181,17 +189,10 @@ fun MainScreen(vm:RadioViewModel) {
     }
     fun go(next:String){
         if(ui.busy)return
-        if(next=="connectSlots"){
-            expanded=false
-            tab="slots"
-            ui.connect(true)
-            return
-        }
         vm.mirror.talk(false)
         if(next !in installTabs && installer){
-            val handoff=ui.linked && ui.isWorkbench
-            ui.release(vm)
-            if(handoff)vm.ble.connectUsb()
+            val handoff=ui.linked && ui.isWorkbench && ui.port?.shared!=true
+            ui.detach(vm,handoff)
         }
         if(next!="pass" || tab=="pass")selectedPass=null
         if(tab=="pass" && vm.tracker.capture.value?.phase != SatelliteTracker.CapturePhase.ACTIVE)
@@ -210,7 +211,7 @@ fun MainScreen(vm:RadioViewModel) {
     }
     Column(Modifier.fillMaxSize().background(Color(0xff0e1116)).safeDrawingPadding().imePadding()){
         if(!radar){
-            if(!mapFocus && (!compact || tab!="map" && tab!="pass" && tab!="mirror"))Connections(vm,ui,tab,compact)
+            Connections(vm,ui,tab,compact)
             HorizontalDivider(color=Outline)
             Row(Modifier.fillMaxWidth().background(Nav)){
                 mainTabs.forEach { (key,title)->

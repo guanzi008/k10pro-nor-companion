@@ -133,18 +133,6 @@ fun SettingsScreen(vm: RadioViewModel) {
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
-                        Modifier.fillMaxWidth().clickable { vm.setShowBleSheet(true) }.padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(stringResource(R.string.settings_ble_row), modifier = Modifier.weight(1f))
-                        Text(
-                            if (bleState.isConnected) stringResource(R.string.ble_short_on) else stringResource(R.string.ble_idle),
-                            color = if (bleState.isConnected) K10Green else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    HorizontalDivider()
-                    Row(
                         Modifier.fillMaxWidth().clickable { langMenu = true }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

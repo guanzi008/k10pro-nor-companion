@@ -43,10 +43,24 @@ class MirrorController(
     private var current: Session? = null
     val active get() = worker?.isActive == true
 
+    private var resumeAddress:String?=null
+    private var resumeUntil=0L
+    fun disconnected(retrying:Boolean){
+        val old=current
+        if(!retrying)resumeAddress=null
+        else if(old!=null && old.listening && old.wantAudio && !old.closed && !old.held && !old.sent){
+            resumeAddress=radio.lastDeviceAddress.value
+            resumeUntil=SystemClock.elapsedRealtime()+60000
+        }
+        old?.close()
+    }
     fun enter(): () -> Unit {
         val previous = worker
         current?.close()
         val next = Session(radio.linkGeneration)
+        next.recover=!radio.isUsb && resumeAddress==radio.lastDeviceAddress.value &&
+            SystemClock.elapsedRealtime()<resumeUntil
+        resumeAddress=null
         current = next
         state.value = MirrorState()
         worker = scope.launch {
@@ -65,7 +79,7 @@ class MirrorController(
         }
     fun snapshot() { current?.let { it.single=true; it.wake.trySend(Unit) } }
     suspend fun stopAndJoin() { current?.close(); worker?.join() }
-    fun exit() { current?.close() }
+    fun exit() { resumeAddress=null; current?.close() }
     fun listen(on: Boolean) { current?.listen(on) }
     fun key(code: Int, long: Boolean) { current?.key(code,long) }
     fun talk(pressed: Boolean) { current?.talk(pressed) }
@@ -81,11 +95,13 @@ class MirrorController(
         var ready = false
         var single = false
         var nextMeter = 0L
+        var recover=false
         var wantAudio = false
         var listening = false
         var holdAt = 0L
         var keyAt = 0L
         var nextCheck = 0L
+        var nextKeep = 0L
         var shortPages = false
         var playbackErrors = 0L
         var nextStart = 0L
@@ -135,7 +151,8 @@ class MirrorController(
             }
             if (!on) audio.mirrorPlayback(false)
             try {
-                radio.mirrorListen(on,token)
+                radio.mirrorListen(on,token,on && recover)
+                recover=false
                 listening = on
                 nextCheck = now()+2400
                 update { it.copy(listening=on,note=if(on)"手机收听 · 手台静音" else "已恢复手台播放") }
@@ -233,7 +250,7 @@ class MirrorController(
                     if (!sent && !held && listening && now() >= nextCheck) {
                         nextCheck = now()+2400
                         val playing = audio.playbackErrors.value.toLong()==playbackErrors
-                        val stateOn = if (radio.hasRecentAudioTraffic && !paused) true else radio.mirrorStillOn(token)
+                        val stateOn = if (radio.reserveForAudio) true else radio.mirrorStillOn(token)
                         if (stateOn != null) audioMisses=0
                         if (!playing || stateOn==false || (stateOn==null && ++audioMisses>=3)) {
                             wantAudio=false
@@ -242,6 +259,16 @@ class MirrorController(
                         }
                     }
                     if (closed || !connected()) break
+                    // A full LCD packet queued behind ADPCM can overflow the
+                    // module. During a burst send only the silent lease renewal.
+                    if (listening && !radio.isUsb && radio.reserveForAudio && !urgent() && !held && !sent && !single) {
+                        if (now()>=nextKeep) {
+                            radio.keepMirror(token)
+                            nextKeep=now()+2100
+                        }
+                        withTimeoutOrNull(160L) { wake.receive() }
+                        continue
+                    }
                     if (paused && ready && !single && !sent && !held && keys.isEmpty()) {
                         withTimeoutOrNull(250L) { wake.receive() }
                         continue
@@ -262,7 +289,7 @@ class MirrorController(
                     }
                     var changed = false
                     for (index in 0..7) {
-                        if (urgent()) break
+                        if (urgent() || (listening && !radio.isUsb && radio.reserveForAudio && !sent)) break
                         val digest = table.readU16LE(4+index*2)
                         if (hashes[index] == digest) continue
                         val data = readPage(index)
@@ -280,6 +307,7 @@ class MirrorController(
                     }
                     if (!ready && hashes.none { it<0 }) {
                         ready = true
+                        if(recover){wantAudio=true;wake.trySend(Unit)}
                         update { it.copy(note=if (it.canTalk) "按住 PTT，对着手台麦克风讲话" else "当前固件不支持 PTT") }
                     }
                     val ended = now()

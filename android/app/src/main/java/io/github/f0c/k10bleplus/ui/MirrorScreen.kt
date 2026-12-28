@@ -2,12 +2,8 @@
 package io.github.f0c.k10bleplus.ui
 
 import android.view.ViewTreeObserver
-import android.Manifest
-import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.platform.LocalContext
-import io.github.f0c.k10bleplus.audio.WiredMic
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -90,15 +86,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
     val sheet by vm.showBleSheet.collectAsState()
     val owner = LocalLifecycleOwner.current
     val view = LocalView.current
-    val context = LocalContext.current
-    val mic = remember { WiredMic(context.applicationContext) }
-    var useMic by remember { mutableStateOf(false) }
-    var micError by remember { mutableStateOf("") }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        useMic = granted && mic.available()!=null
-        if (!useMic) micError="需要麦克风权限和独立音频适配线"
-    }
-    fun stopVoice() { mic.close(); remote.talk(false) }
+    fun stopVoice() = remote.talk(false)
     var resumed by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var retry by remember { mutableIntStateOf(0) }
 
@@ -111,7 +99,8 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
         owner.lifecycle.addObserver(listener)
         view.viewTreeObserver.addOnWindowFocusChangeListener(focus)
         onDispose {
-            mic.close()
+            stopVoice()
+            remote.exit()
             owner.lifecycle.removeObserver(listener)
             view.viewTreeObserver.removeOnWindowFocusChangeListener(focus)
         }
@@ -131,13 +120,6 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
         onDispose { release?.invoke() }
     }
     val live = enabled && status.screen!=null
-    LaunchedEffect(live,status.talking) {
-        if (!live) {mic.close();useMic=false}
-        mic.transmit(live && status.talking)
-    }
-    LaunchedEffect(status.releaseId) {
-        if (status.releaseId > 0) mic.close()
-    }
     val tile: @Composable (String,Int,Modifier)->Unit={label,code,modifier->
         val ptt=code==Mirror.PTT
         val available=live && !paused && (!ptt || status.canTalk)
@@ -159,23 +141,14 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
                     onLongClick {remote.key(code,true);true}
                 }
             }
-            .pointerInput(available,code,useMic) {
+            .pointerInput(available,code) {
                 if (available) detectTapGestures(onPress = {
                     val start=android.os.SystemClock.elapsedRealtime()
                     down=true
                     try {
-                        if (ptt) {
-                            micError=""
-                            if (useMic) mic.start(ready = {
-                                if (down) remote.talk(true)
-                            }) { error ->
-                                stopVoice(); useMic=false; micError=error
-                            } else remote.talk(true)
-                        }
+                        if (ptt) remote.talk(true)
                         if (tryAwaitRelease() && !ptt)
                             remote.key(code,android.os.SystemClock.elapsedRealtime()-start>=900)
-                    } catch(e: IllegalStateException) {
-                        micError=e.message ?: "麦克风不可用"
                     } finally { if(ptt) stopVoice(); down=false }
                 })
             }.padding(horizontal=1.dp),contentAlignment=Alignment.Center) {
@@ -192,7 +165,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.SpaceBetween) {
                 if (!narrow) Text("手台屏幕 128×64",fontWeight=FontWeight.SemiBold,color=Color(0xffafc2d9),fontSize=14.sp)
-                if (compact) Text("连接",Modifier.clickable {vm.setShowBleSheet(true)}.padding(5.dp),color=Accent,fontSize=12.sp)
+
                 Text("实时电台",Modifier.clickable(onClick=radio).padding(5.dp),color=Accent,fontSize=12.sp)
                 Text("收音",Modifier.clickable(onClick=audio).padding(5.dp),color=Accent,fontSize=12.sp)
                 Text("SSTV",Modifier.clip(RoundedCornerShape(6.dp)).background(Outline)
@@ -292,24 +265,10 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
                 Text("手机收听",fontWeight=FontWeight.SemiBold)
                 Text(if(status.listening && live) "手台静音" else "开启后手台静音",
                     Modifier.weight(1f).padding(horizontal=8.dp),style=MaterialTheme.typography.bodySmall)
-                Switch(status.listening && live,{micError="";remote.listen(it)},
-                    enabled=live && !paused && !status.switching && !status.talking && !useMic)
+                Switch(status.listening && live,{remote.listen(it)},
+                    enabled=live && !paused && !status.switching && !status.talking )
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Text("手机麦克风",fontWeight=FontWeight.SemiBold)
-                Text("需接手台音频适配线",Modifier.weight(1f).padding(horizontal=8.dp),
-                    style=MaterialTheme.typography.bodySmall)
-                Switch(useMic,{ value ->
-                    micError=""
-                    if (!value) {stopVoice();useMic=false}
-                    else if (mic.available()==null) micError="请连接专用音频适配线，USB 数据线不能传送话音"
-                    else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
-                        useMic=true
-                    else permission.launch(Manifest.permission.RECORD_AUDIO)
-                },enabled=live && !paused && !status.listening && !status.talking && !status.switching)
-            }
-            val message = if (useMic) status.note.replace("手台麦克风","手机麦克风") else status.note
-            Text(block ?: micError.ifEmpty {message},style=MaterialTheme.typography.bodyMedium,
+            Text(block ?: status.note,style=MaterialTheme.typography.bodyMedium,
                 color=if(status.talking) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             if (normalAudio) TextButton(onClick={vm.toggleAudioStream(false)}) {Text("结束电台收音")}
 

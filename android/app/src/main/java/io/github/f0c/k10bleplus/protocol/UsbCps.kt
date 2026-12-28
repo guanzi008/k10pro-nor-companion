@@ -29,6 +29,24 @@ internal object UsbCps {
         return data
     }
 
+    fun installerRequest(raw:ByteArray):ByteArray {
+        val frame=raw.copyOf()
+        require(frame.size in 16..384 && frame.readU16LE(0)==0xcdab && frame.readU16LE(2)==frame.size-8 &&
+            frame.readU16LE(frame.size-2)==0xbadc)
+        transform(frame)
+        require(frame.readU16LE(4)==0x4b80 && frame.readU16LE(6)==frame.size-12 &&
+            frame.readU16LE(frame.size-4)==K10Protocol.crc16_8408(frame.copyOfRange(4,frame.size-4)))
+        return frame
+    }
+
+    fun installerReply(body:ByteArray):ByteArray {
+        val wire=K10Protocol.packFrame(0x4b81,body)
+        wire[wire.size-4]=(-1).toByte()
+        wire[wire.size-3]=(-1).toByte()
+        transform(wire)
+        return wire
+    }
+
     fun chunks(frame: ByteArray): List<ByteArray> {
         val bytes = encode(frame)
         val result = mutableListOf<ByteArray>()
@@ -73,6 +91,7 @@ internal fun matchesReply(request: ByteArray, expected: Int, reply: K10Protocol.
     if (reply.cmd != expected) return false
     val data = reply.body
     return when (expected) {
+        0x4b81 -> data.size>=8 && request.size>=16 && data.copyOfRange(0,4).contentEquals(request.copyOfRange(8,12))
         K10Protocol.REP_READ_FLASH -> data.size >= 8 && data.readU32LE(0) == request.readU32LE(8) &&
             data.readU16LE(4) == request.readU16LE(12) && data.size == 8 + data.readU16LE(4)
         K10Protocol.REP_WRITE_FLASH -> data.size == 4 && data.readU32LE(0) == request.readU32LE(8)

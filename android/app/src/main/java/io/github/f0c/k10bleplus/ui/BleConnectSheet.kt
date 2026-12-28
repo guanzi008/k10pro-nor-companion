@@ -88,7 +88,7 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
-                Text(stringResource(R.string.ble_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("蓝牙设备", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 if (state is BleConnectionState.Scanning) {
                     TextButton(onClick = { vm.ble.stopScan() }) { Text(stringResource(R.string.stop)) }
                 } else {
@@ -111,7 +111,7 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                                     if (state.isConnected) {
                                         Text(
                                             if (fw.isEmpty()) stringResource(R.string.ble_handshaking)
-                                            else if (state.isUsb) "$fw · USB CDC"
+
                                             else "$fw · ATT MTU ${payloadSize + 3} · $payloadSize B",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -127,14 +127,6 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                                         Text(stringResource(R.string.disconnect), color = K10Red)
                                     }
                                 }
-                            }
-                            if (!state.isUsb) {
-                                OutlinedButton(onClick = { vm.ble.connectUsb() },
-                                    enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                                    Text(stringResource(if (state.isConnected || state is BleConnectionState.Connecting) R.string.usb_switch else R.string.usb_connect))
-                                }
-                                Text(stringResource(R.string.usb_hint), style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (state.isConnected) {
                                 Button(

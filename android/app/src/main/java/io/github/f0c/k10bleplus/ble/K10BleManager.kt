@@ -141,6 +141,10 @@ class K10BleManager(private val context: Context) {
     @Volatile var fastReconnect: Boolean = false
     @Volatile private var lastAudioFrameUptimeMs: Long = 0L
 
+    // An open carrier precedes the first ADPCM packet. Avoid queuing an
+    // LCD response into the module while that first frame is in flight.
+    @Volatile private var quietUntil = 0L
+    val reserveForAudio get() = hasRecentAudioTraffic || (audioOn && SystemClock.uptimeMillis()<quietUntil)
     val hasRecentAudioTraffic: Boolean
         get() = audioOn && lastAudioFrameUptimeMs > 0L && (SystemClock.uptimeMillis() - lastAudioFrameUptimeMs) < 2000L
 
@@ -187,6 +191,16 @@ class K10BleManager(private val context: Context) {
             throw e
         }
     }
+    // Slot-first connection. Keep the same permission, CDC handle and endpoints.
+    internal fun resumeAfterSlots(port:CdcPort):Boolean {
+        val device=installerDevice?:return false
+        if (port!==installerPort || usb!=null)return false
+        installerPort=null
+        installerDevice=null
+        startUsb(UsbRadio(device,port))
+        return true
+    }
+
     internal fun releaseInstaller(port: CdcPort) {
         if (port === installerPort) disconnect()
     }
@@ -219,6 +233,41 @@ class K10BleManager(private val context: Context) {
     private var quietStatusReads = 0
     @Volatile private var userInitiatedDisconnect = false
     private var reconnectJob: Job? = null
+    private var retryCount=0
+    private val _retrying=MutableStateFlow(false)
+    val retrying=_retrying.asStateFlow()
+    @Volatile var usingSlots=false
+        private set
+
+    internal fun shareSlots(id:Int):InstallerPort {
+        val owner=checkNotNull(usb)
+        check(!usingSlots && !audioOn && lastStockStatus?.control in listOf(null,0) && _state.value.isConnected){"请先结束收音或等待 USB 就绪"}
+        usingSlots=true
+        return InstallerPort(id,null,false) { frame ->
+            check(usingSlots && usb===owner){"USB 连接已变更"}
+            sendCommand(frame,0x4b81,4000L).body
+        }
+    }
+
+    internal fun leaveSlots(){usingSlots=false}
+    private fun stopRetry(){
+        reconnectJob?.cancel()
+        retryCount=0
+        _retrying.value=false
+    }
+    private fun scheduleRetry(){
+        if(userInitiatedDisconnect || !hasSavedDevice || (!_autoReconnect.value && !fastReconnect) ||
+            usbPending!=null || installerPort!=null || isUsb || gatt!=null)return
+        reconnectJob?.cancel()
+        _retrying.value=true
+        val wait=if(fastReconnect)450L else minOf(15000L,1500L shl minOf(retryCount,4))
+        retryCount++
+        log("蓝牙意外断开，${wait} ms 后重连 · 第 ${retryCount} 次")
+        reconnectJob=scope.launch(Dispatchers.Main.immediate) {
+            delay(wait)
+            attemptAutoReconnect()
+        }
+    }
     private var scanStopJob: Job? = null
     private var mtuDiscoveryJob: Job? = null
     private var readyJob: Job? = null
@@ -324,6 +373,7 @@ class K10BleManager(private val context: Context) {
         val request = installerOpen
         installerOpen = null
         usbRequest = null
+        stopRetry()
         if (gatt != null || isUsb) disconnect()
         else {
             userInitiatedDisconnect = true
@@ -370,17 +420,21 @@ class K10BleManager(private val context: Context) {
                     return@post
                 }
                 usbPending = null
-                usb = radio
-                radio.start(scope, { n -> if (usb === radio) _rxBytes.value += n }, { frame ->
-                    gattHandler.post { if (usb === radio) handleFrame(frame, SystemClock.uptimeMillis()) }
-                }, { error ->
-                    gattHandler.post { if (usb === radio) usbFailed(error.message ?: "USB 读取失败") }
-                })
-                _state.value = BleConnectionState.Connected("USB · UV-K10 Pro", usb = true)
-                log("USB CDC 接口已打开")
-                onConnectedReady?.invoke()
+                startUsb(radio)
             }
         }
+    }
+
+    private fun startUsb(radio:UsbRadio){
+        usb = radio
+        radio.start(scope, { n -> if (usb === radio) _rxBytes.value += n }, { frame ->
+            gattHandler.post { if (usb === radio) handleFrame(frame, SystemClock.uptimeMillis()) }
+        }, { error ->
+            gattHandler.post { if (usb === radio) usbFailed(error.message ?: "USB 读取失败") }
+        })
+        _state.value = BleConnectionState.Connected("USB · UV-K10 Pro", usb = true)
+        log("USB CDC 接口已打开")
+        onConnectedReady?.invoke()
     }
 
     private fun usbFailed(reason: String) {
@@ -418,6 +472,7 @@ class K10BleManager(private val context: Context) {
     }
 
     fun setAutoReconnect(enabled: Boolean) {
+        if(!enabled)stopRetry()
         _autoReconnect.value = enabled
         prefs.edit().putBoolean(KEY_AUTO_RECONNECT, enabled).apply()
     }
@@ -427,6 +482,7 @@ class K10BleManager(private val context: Context) {
     }
 
     fun forgetSavedDevice() {
+        stopRetry()
         _lastDeviceAddress.value = ""
         _lastDeviceName.value = ""
         prefs.edit().remove(KEY_LAST_ADDR).remove(KEY_LAST_NAME).apply()
@@ -475,7 +531,7 @@ class K10BleManager(private val context: Context) {
             log("Bluetooth unavailable or disabled")
             return
         }
-        reconnectJob?.cancel()
+        stopRetry()
         _discoveredDevices.value = emptyList()
         discoveredMap.clear()
         _state.value = BleConnectionState.Scanning
@@ -535,6 +591,7 @@ class K10BleManager(private val context: Context) {
             connectDevice(dev, name)
         } catch (e: Exception) {
             log("Reconnect failed: ${e.message}")
+            scheduleRetry()
         }
     }
 
@@ -562,6 +619,7 @@ class K10BleManager(private val context: Context) {
         if (gatt == null) {
             _state.value = BleConnectionState.Error("无法发起蓝牙连接")
             log("无法发起蓝牙连接")
+            if(device.address==_lastDeviceAddress.value)scheduleRetry()
         } else {
             val link = gatt
             connectTimeout = scope.launch(Dispatchers.Main.immediate) {
@@ -575,7 +633,7 @@ class K10BleManager(private val context: Context) {
     fun disconnect() {
         userInitiatedDisconnect = true
         fastReconnect = false
-        reconnectJob?.cancel()
+        stopRetry()
         stopScan()
         cleanupConnection()
         _state.value = BleConnectionState.Idle
@@ -616,6 +674,7 @@ class K10BleManager(private val context: Context) {
         usbPending = null
         usbRequest?.cancel()
         usbRequest = null
+        if(usingSlots){usingSlots=false;installerLost?.invoke()}
         val oldUsb = usb
         usb = null
         usbPanel = false
@@ -666,14 +725,8 @@ class K10BleManager(private val context: Context) {
         cleanupConnection()
         _state.value = BleConnectionState.Idle
         log(reason)
+        if (retry) scheduleRetry() else stopRetry()
         onDisconnected?.invoke()
-        if (retry) {
-            reconnectJob?.cancel()
-            reconnectJob = scope.launch(Dispatchers.Main.immediate) {
-                delay(if (fastReconnect) 450L else 1800L)
-                attemptAutoReconnect()
-            }
-        }
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -802,6 +855,7 @@ class K10BleManager(private val context: Context) {
 
     private fun markConnected(g: BluetoothGatt) {
         connectTimeout?.cancel()
+        stopRetry()
         fastReconnect = false
         val name = g.device.name ?: _lastDeviceName.value.ifEmpty { "UV-K10 Pro" }
         saveLastDevice(g.device.address, name)
@@ -843,7 +897,11 @@ class K10BleManager(private val context: Context) {
                 }
             }
             K10Protocol.IND_AUDIO_STATUS -> {
-                if (audioOn && !isUsb && f.body.size == 12) delivery.carrier(f.body[0].toInt() == 1)
+                if (audioOn && !isUsb && f.body.size == 12) {
+                    val open=f.body[0].toInt()==1
+                    delivery.carrier(open)
+                    quietUntil=if(open)nowMs+1250 else 0L
+                }
                 onAudioStatus?.invoke(f.body)
             }
             K10Protocol.IND_ADPCM -> {
@@ -913,15 +971,18 @@ class K10BleManager(private val context: Context) {
         expectReply: Int,
         timeoutMs: Long = 3500L,
         retryInitialStatus: Boolean = false,
-        optionalName: Boolean = false
+        optionalName: Boolean = false,
+        allowed: () -> Boolean = {true}
     ): K10Protocol.DecodedFrame {
         val token = generation
         return cmdMutex.withLock {
             check(token == generation && _state.value.isConnected) { "手台连接已改变" }
+            check(allowed()){"请求已取消"}
             val port = usb
+            check(!usingSlots || expectReply==0x4b81){"正在管理应用槽"}
             if (port != null) {
                 try {
-                    val reply = port.exchange(frame, expectReply, minOf(timeoutMs, 1800L)) { sent, _ ->
+                    val reply = port.exchange(frame, expectReply, if(expectReply==0x4b81 || expectReply==K10Protocol.REP_SEND_APRS || expectReply==Stock53.CMD_SHORTWAVE+1)timeoutMs else minOf(timeoutMs, 1800L)) { sent, _ ->
                         _txBytes.value += sent
                     }
                     check(port === usb) { "USB 已断开" }
@@ -929,8 +990,8 @@ class K10BleManager(private val context: Context) {
                 } catch (e: IOException) {
                     // A telemetry timeout may coexist with a healthy stream.
                     // Keep the CDC reader alive and let the next probe resync.
-                    if (e is UsbReplyTimeout && (optionalName || expectReply == Stock53.CMD_PANEL + 1 || expectReply in setOf(
-                            Stock53.CMD_STATUS + 1, Stock53.CMD_FREQUENCIES + 1,
+                    if (e is UsbReplyTimeout && (expectReply == 0x4b81 || expectReply==K10Protocol.REP_SEND_APRS || optionalName || expectReply == Stock53.CMD_PANEL + 1 || expectReply in setOf(
+                            Stock53.CMD_STATUS + 1, Stock53.CMD_FREQUENCIES + 1, Stock53.CMD_SHORTWAVE + 1,
                             K10Protocol.REP_READ_BATTERY, K10Protocol.REP_READ_RSSI, K10Protocol.REP_AUDIO))) throw e
                     withContext(NonCancellable + Dispatchers.Main.immediate) {
                         if (port === usb) usbFailed(e.message ?: "USB 通讯失败")
@@ -1074,8 +1135,10 @@ class K10BleManager(private val context: Context) {
             log(message)
             gattHandler.post {
                 if (token == generation && !identityReady) {
+                    val lost=!isUsb && !userInitiatedDisconnect && error is GattWriteFailure
                     cleanupConnection()
                     _state.value = BleConnectionState.Error(message)
+                    if(lost)scheduleRetry()
                     onDisconnected?.invoke()
                 }
             }
@@ -1219,7 +1282,7 @@ class K10BleManager(private val context: Context) {
         return last != null && last.status == 0 && !last.on
     }
 
-    suspend fun mirrorListen(on: Boolean, token: Long) = audioMutex.withLock {
+    suspend fun mirrorListen(on: Boolean, token: Long, shortFrames:Boolean=false) = audioMutex.withLock {
         checkWorkbench()
         check(token == generation)
         if (!on) {
@@ -1230,10 +1293,12 @@ class K10BleManager(private val context: Context) {
         val state = mirrorCommand(2,token) ?: mirrorCommand(2,token) ?: error("未收到收音状态")
         check(!state.on || state.hooked) { "电台收音已开启，请先关闭" }
         delivery.start()
+        if (shortFrames && !isUsb) delivery.useShortFrames()
+        quietUntil=0
         lastAudioFrameUptimeMs = 0
         audioOn = true
         try {
-            val result = if (state.on) state else mirrorCommand(1,token) ?: mirrorCommand(2,token)
+            val result = if (state.on && !shortFrames) state else mirrorCommand(1,token) ?: mirrorCommand(2,token)
             if (result == null) {
                 stopAudioConfirmed(token,true)
                 error("未收到手机收听回执，请重试")
@@ -1279,7 +1344,7 @@ class K10BleManager(private val context: Context) {
                 while (usb === port) {
                     delay(1500)
                     if (usb !== port) break
-                    if (audioOn || lastStockStatus?.control == 2) {
+                    if (!usingSlots && (audioOn || lastStockStatus?.control == 2)) {
                         try { renewSilently() }
                         catch (e: CancellationException) { throw e }
                         catch (e: Exception) { if (usb === port) usbFailed(e.message ?: "USB 已断开") }
@@ -1392,6 +1457,10 @@ class K10BleManager(private val context: Context) {
         }
     }
 
+    suspend fun keepMirror(token:Long) {
+        if(token==generation && !isUsb && audioOn && enhanced)renewSilently()
+    }
+
     suspend fun keepTune(): Boolean {
         checkWorkbench()
         if (enhanced && audioOn) {
@@ -1404,8 +1473,13 @@ class K10BleManager(private val context: Context) {
 
     suspend fun shortwave(body: ByteArray = byteArrayOf(0)): Stock53.ShortwaveState {
         checkWorkbench()
-        val rep = sendCommand(K10Protocol.packFrame(Stock53.CMD_SHORTWAVE, body), Stock53.CMD_SHORTWAVE + 1, 3200L)
-        return Stock53.shortwave(rep.body)
+        val token=generation
+        suspend fun command(payload:ByteArray)=replyOrNull(token) {
+            val rep=sendCommand(K10Protocol.packFrame(Stock53.CMD_SHORTWAVE,payload),
+                Stock53.CMD_SHORTWAVE+1,if(payload.size>1) 6500L else 1800L)
+            Stock53.shortwave(rep.body)
+        }
+        return command(body) ?: command(byteArrayOf(0)) ?: error("手台未返回短波状态")
     }
 
     suspend fun reloadConfig() {
@@ -1505,13 +1579,14 @@ class K10BleManager(private val context: Context) {
     }
 
 
-    suspend fun sendAprsFrame(ax25: ByteArray) {
+    suspend fun sendAprsFrame(ax25: ByteArray, allowed: () -> Boolean) {
         checkAccess()
         check(!isUsb || enhanced) { "请更新工作台固件" }
-        require(ax25.size in 16..128)
-        val rep = sendCommand(K10Protocol.makeSendAprs(ax25), K10Protocol.REP_SEND_APRS, 4000L)
-        val st = if (rep.body.isNotEmpty()) rep.body[0].toInt() and 0xFF else 0
-        if (st != 0) throw IllegalStateException("TX busy or rejected (status=$st)")
+        require(ax25.size in 16..126)
+        val rep = sendCommand(K10Protocol.makeSendAprs(ax25), K10Protocol.REP_SEND_APRS, 9000L, allowed=allowed)
+        check(rep.body.size==4){"手台回执长度异常，请勿重复发送"}
+        val st=rep.body[0].toInt() and 255
+        if (st != 0) throw IllegalStateException("手台忙或拒绝发射，检查信道、频率和电量（$st）")
         log("TX AX.25 frame (${ax25.size} B)")
     }
 

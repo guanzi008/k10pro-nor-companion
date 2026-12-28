@@ -36,13 +36,24 @@ internal class InstallerUi {
     fun script(js:String) { view?.evaluateJavascript(js,null) }
     fun connect(on:Boolean) = script("window.slotConnection?.($on)")
     fun back() = script("window.installerBack?.()")
+    fun detach(vm:RadioViewModel,handoff:Boolean=false){
+        val id=port?.id ?: return
+        val old=checkNotNull(port)
+        if(handoff && !old.boot && old.port!=null && vm.ble.resumeAfterSlots(old.port)){
+            old.stopped=true
+            port=null
+            isWorkbench=false
+            linked=false
+        }else release(vm)
+        script("window.serialLost?.("+id+")")
+    }
     fun release(vm:RadioViewModel) {
         val target=port ?: return
         port=null
         isWorkbench=false
         linked=false
         target.stopped=true
-        vm.ble.releaseInstaller(target.port)
+        if(target.shared) vm.ble.leaveSlots() else vm.ble.releaseInstaller(checkNotNull(target.port))
     }
 }
 
@@ -74,7 +85,7 @@ private class InstallerBridge(
                     ui.view?.reload()
                 }
                 "ready" -> ui.ready=true
-                "slots","fw","mirror","connectSlots" -> if(!ui.busy)navigate(name)
+                "slots","fw","mirror" -> if(!ui.busy)navigate(name)
                 "check" -> {
                     val text=withContext(Dispatchers.IO) {
                         runCatching {
@@ -110,9 +121,13 @@ private class InstallerBridge(
                         check(!vm.audio.wanted.value && vm.shortwave.value?.active!=true &&
                             !vm.tracker.tracking.value && vm.tracker.capture.value==null){"请先停止收音、短波和卫星跟踪"}
                         vm.mirror.stopAndJoin()
-                        val device=vm.ble.claimInstaller()
-                        if(vm.ble.installerPort!==device)error("USB 已断开")
-                        val port=InstallerPort(++ui.nextId,device,op=="boot")
+                        val port=if(op=="open" && vm.ble.isUsb){
+                            vm.ble.shareSlots(++ui.nextId)
+                        }else{
+                            val device=vm.ble.claimInstaller()
+                            if(vm.ble.installerPort!==device)error("USB 已断开")
+                            InstallerPort(++ui.nextId,device,op=="boot")
+                        }
                         ui.port=port
                         log(if(port.boot)"USB 固件升级接口已打开" else "USB 插件接口已打开")
                         port.id.toString()
