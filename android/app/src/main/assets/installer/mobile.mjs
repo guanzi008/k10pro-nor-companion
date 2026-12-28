@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {run,connect,disconnect,connected,slots,installer,helperInfo} from './app.mjs';
+import {run,connect,disconnect,connected,slots,installer,helperInfo} from './app.mjs?v=sync105';
 const $=id=>document.getElementById(id);
 const host=window.K10Installer;
 const make=(tag,text,cls)=>{
@@ -27,7 +27,7 @@ const check=action('检查更新',()=>{
 window.updateStatus=text=>{release.textContent=text;check.disabled=false;};
 const open=action('下载新版 APK',()=>host.external(repo+'/releases/latest'));
 upd.append(release,check,open,make('hr',''),make('h3','固件与应用'),
-  make('p','内置 8.01.53 与 8.01.49 固件及配套应用。升级工作台可更新内置资源，也可以从插件中心下载单个应用后导入。'),
+  make('p','打开安装器时自动同步固件和应用。断网时使用上次校验通过的资源包，首次离线使用内置版本。'),
   action('查看固件',()=>host.action('fw')),action('插件中心',()=>host.external(home)),
   action('奥维助手',()=>helperInfo()),
   make('hr',''),make('h3','使用与帮助'),help);

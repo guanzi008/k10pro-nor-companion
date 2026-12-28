@@ -68,6 +68,11 @@ private class InstallerBridge(
     @JavascriptInterface fun action(name:String) {
         scope.launch {
             when (name) {
+                "syncResources" -> if (!ui.busy && !ui.linked && ui.port==null) {
+                    ui.ready=false
+                    log("正在同步固件和应用")
+                    ui.view?.reload()
+                }
                 "ready" -> ui.ready=true
                 "slots","fw","mirror","connectSlots" -> if(!ui.busy)navigate(name)
                 "check" -> {
@@ -141,7 +146,13 @@ private class InstallerBridge(
     }
 }
 
-private fun assetResponse(activity:Activity,url:Uri): WebResourceResponse {
+// Only the two JSON endpoints are accessible from the installer. HTML,
+// scripts and the JavaScript bridge always stay on the local asset origin.
+private val distributionPath = Regex("/distribution(?:/[a-f0-9]{64})?\\.json")
+private fun assetResponse(activity:Activity,request:WebResourceRequest): WebResourceResponse? {
+    val url=request.url
+    if (!request.isForMainFrame && request.method=="GET" && url.scheme=="https" &&
+        url.encodedAuthority=="k10.mm.md" && distributionPath.matches(url.encodedPath.orEmpty())) return null
     val blocked=WebResourceResponse("text/plain","UTF-8",404,"Missing",emptyMap(),ByteArrayInputStream(byteArrayOf()))
     if(!url.toString().startsWith(ORIGIN))return blocked
     val path=url.path?.removePrefix("/") ?: return blocked
@@ -159,7 +170,7 @@ private fun assetResponse(activity:Activity,url:Uri): WebResourceResponse {
         else -> "application/octet-stream"
     }
     val source=runCatching { activity.assets.open("installer/$path") }.getOrNull() ?: return blocked
-    val policy="default-src 'self'; connect-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    val policy="default-src 'self'; connect-src 'self' blob: https://k10.mm.md; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     return WebResourceResponse(type,if(type.startsWith("text")||type.contains("javascript"))"UTF-8" else null,
         200,"OK",mapOf("Content-Security-Policy" to policy,"Cache-Control" to "no-store"),source)
 }
@@ -218,13 +229,14 @@ internal fun InstallerView(vm:RadioViewModel,ui:InstallerUi,tab:String,modifier:
             setBackgroundColor(0xff0e1116.toInt())
             settings.apply {
                 javaScriptEnabled=true
+                domStorageEnabled=true
                 allowFileAccess=false
                 allowContentAccess=false
                 mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 cacheMode=WebSettings.LOAD_NO_CACHE
             }
             webViewClient=object:WebViewClient(){
-                override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest)=assetResponse(activity,r.url)
+                override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest)=assetResponse(activity,r)
                 override fun shouldOverrideUrlLoading(v:WebView,r:WebResourceRequest)=true
             }
             webChromeClient=object:WebChromeClient(){
@@ -245,6 +257,6 @@ internal fun InstallerView(vm:RadioViewModel,ui:InstallerUi,tab:String,modifier:
         }
     })
     LaunchedEffect(tab,ui.ready) {
-        if(ui.ready && tab in tabs)ui.script("window.showTab('$tab')")
+        if(ui.ready && tab in tabs)ui.script("window.showTab?.('$tab')")
     }
 }

@@ -83,3 +83,5 @@ console.log(data.size+' files, '+digests.size+' verified packages and resources'
 for(const file of ['mobile.css','mobile.mjs','device.mjs']){
     await cp(resolve(base,'android/installer',file),resolve(output,file));
 }
+const {prepare}=await import(pathToFileURL(resolve(src,'../installer/prepare.mjs')));
+await prepare(output);
