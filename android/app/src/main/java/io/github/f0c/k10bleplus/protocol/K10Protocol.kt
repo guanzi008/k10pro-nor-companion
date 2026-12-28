@@ -134,6 +134,19 @@ object K10Protocol {
         }
 
         @Synchronized
+        fun expireReply(cmd: Int) {
+            if (!bleAudio || buffer.size < 4) return
+            val length = buffer.readU16LE(2)
+            val match = when (cmd) {
+                Stock53.CMD_STATUS + 1 -> length == 100
+                Stock53.CMD_PANEL + 1 -> length == 24 || length == 40 || length == 136
+                else -> false
+            }
+            if (match && (buffer.size < 5 || buffer[4] == cmd.toByte()) &&
+                (buffer.size < 6 || buffer[5] == (cmd ushr 8).toByte())) reset()
+        }
+
+        @Synchronized
         fun append(chunk: ByteArray, allowPlaceholder: Boolean = true): List<DecodedFrame> {
             val combined = ByteArray(buffer.size + chunk.size)
             System.arraycopy(buffer, 0, combined, 0, buffer.size)
@@ -208,6 +221,13 @@ object K10Protocol {
                 val known = when (data.readU16LE(start+4)) {
                     REP_AUDIO, IND_AUDIO_STATUS -> length == 16
                     Stock53.CMD_STATUS+1 -> length == 100
+                    Stock53.CMD_FREQUENCIES+1 -> length == 12
+                    Stock53.CMD_PANEL+1 -> when (length) {
+                        24 -> data[start+9].toInt() == 8 && data[start+11].toInt() in 1..2
+                        40 -> data[start+9].toInt() in 0..7 && data[start+11].toInt() == 3
+                        136 -> data[start+9].toInt() in 0..7 && data[start+11].toInt() == 1
+                        else -> false
+                    }
                     IND_ADPCM -> length == 169 || length == 233
                     else -> false
                 }

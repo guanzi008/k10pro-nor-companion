@@ -133,6 +133,7 @@ class MirrorController(
                 playbackErrors = audio.playbackErrors.value.toLong()
                 audio.mirrorPlayback(true)
             }
+            if (!on) audio.mirrorPlayback(false)
             try {
                 radio.mirrorListen(on,token)
                 listening = on
@@ -220,14 +221,21 @@ class MirrorController(
         suspend fun run() {
             var failures = 0
             var pageFailures = 0
+            var audioMisses = 0
             var mismatches = 0
             var previous = 0L
             try {
                 while (!closed && connected()) {
-                    if (!sent && !held && listening != wantAudio) audioChange(wantAudio)
+                    if (!sent && !held && listening != wantAudio) {
+                        audioMisses=0
+                        audioChange(wantAudio)
+                    }
                     if (!sent && !held && listening && now() >= nextCheck) {
                         nextCheck = now()+2400
-                        if (audio.playbackErrors.value.toLong()!=playbackErrors || !radio.mirrorStillOn(token)) {
+                        val playing = audio.playbackErrors.value.toLong()==playbackErrors
+                        val stateOn = if (radio.hasRecentAudioTraffic && !paused) true else radio.mirrorStillOn(token)
+                        if (stateOn != null) audioMisses=0
+                        if (!playing || stateOn==false || (stateOn==null && ++audioMisses>=3)) {
                             wantAudio=false
                             audioChange(false)
                             update { it.copy(note="手机播放中断，已停止收听") }
@@ -242,7 +250,7 @@ class MirrorController(
                     val began = now()
                     val table = directory()
                     if (table==null) {
-                        if (!sent && ++failures>=4) error("手台未返回屏幕，请核对工作台固件和 NOR 资源")
+                        if (!sent && !listening && ++failures>=4) error("手台未返回屏幕，请核对工作台固件和 NOR 资源")
                         continue
                     }
                     failures = 0
@@ -259,7 +267,7 @@ class MirrorController(
                         if (hashes[index] == digest) continue
                         val data = readPage(index)
                         if (data == null) {
-                            if (!urgent() && !sent && ++pageFailures >= 4) error("读屏超时，请重新读屏")
+                            if (!urgent() && !sent && !listening && ++pageFailures >= 4) error("读屏超时，请重新读屏")
                             break
                         }
                         pageFailures = 0
@@ -268,6 +276,7 @@ class MirrorController(
                             changed = true
                             mismatches=0
                         } else if (!ready && ++mismatches > 12) error("屏幕校验未通过，请重新读屏")
+                        if (listening && !radio.isUsb && !sent) break
                     }
                     if (!ready && hashes.none { it<0 }) {
                         ready = true
@@ -291,7 +300,13 @@ class MirrorController(
                         } catch(e:CancellationException){throw e}
                         catch(_:Exception){ update {it.copy(voltage=null,signal=null)} }
                     }
-                    if (!urgent()) withTimeoutOrNull(if(sent && radio.isUsb) (holdAt-now()).coerceIn(1,145) else if(sent) 25L else (1000L/frameRate.coerceIn(1,10)-(ended-began)).coerceAtLeast(if(listening) 120L else 25L)) { wake.receive() }
+                    val interval = when {
+                        sent && radio.isUsb -> (holdAt-now()).coerceIn(1,145)
+                        sent -> 25L
+                        listening && !radio.isUsb -> if (radio.hasRecentAudioTraffic) 1200L else 500L
+                        else -> (1000L/frameRate.coerceIn(1,10)-(ended-began)).coerceAtLeast(if(listening) 120L else 25L)
+                    }
+                    if (!urgent()) withTimeoutOrNull(interval) { wake.receive() }
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { update { it.copy(screen=null,canTalk=false,failed=true,note=e.message ?: "镜像连接中断") } }

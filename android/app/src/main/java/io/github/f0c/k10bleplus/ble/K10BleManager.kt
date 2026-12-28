@@ -215,6 +215,8 @@ class K10BleManager(private val context: Context) {
     @Volatile private var pendingMatch: ((K10Protocol.DecodedFrame) -> Boolean)? = null
     @Volatile private var pendingDeferred: CompletableDeferred<K10Protocol.DecodedFrame>? = null
     @Volatile private var pendingWriteAck: CompletableDeferred<Int>? = null
+    @Volatile private var renewingNotify: CompletableDeferred<Int>? = null
+    private var quietStatusReads = 0
     @Volatile private var userInitiatedDisconnect = false
     private var reconnectJob: Job? = null
     private var scanStopJob: Job? = null
@@ -624,6 +626,9 @@ class K10BleManager(private val context: Context) {
         usbHeartbeat = null
         if (oldUsb != null) runCatching { oldUsb.close() }
         failedHealthChecks = 0
+        quietStatusReads = 0
+        renewingNotify?.completeExceptionally(IllegalStateException("蓝牙已断开"))
+        renewingNotify = null
         sessionId = kotlin.random.Random.nextLong(2, 0x100000000L)
         val oldGatt = gatt
         gatt = null
@@ -768,6 +773,8 @@ class K10BleManager(private val context: Context) {
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             if (g === gatt && descriptor.characteristic === notifyChar && descriptor.uuid == K10Protocol.CCCD_UUID) {
+                renewingNotify?.let { it.complete(status); return }
+                if (_state.value.isConnected) return
                 if (status == BluetoothGatt.GATT_SUCCESS) {
                     markConnected(g)
                 } else {
@@ -969,6 +976,7 @@ class K10BleManager(private val context: Context) {
                 val wait = if (attempt < attempts) 1400L else timeoutMs
                 val reply = withTimeoutOrNull(wait) { deferred.await() }
                 if (reply != null) {
+                    quietStatusReads = 0
                     failedHealthChecks = 0
                     if (expectReply != Stock53.CMD_PANEL + 1) delay(100)
                     check(connection === gatt) { "蓝牙已断开" }
@@ -977,7 +985,13 @@ class K10BleManager(private val context: Context) {
                 val bytes = _rxBytes.value - before
                 val stage = if (hello) "固件握手" else "命令 0x${expectReply.toString(16)}"
                 log("$stage $attempt/$attempts · FFF2 写入完成，FFF3 收到 ${bytes} B")
+                parser.expireReply(expectReply)
                 if (!hasRecentAudioTraffic) parser.reset()
+                if (bytes == 0L && !hasRecentAudioTraffic && workbenchReady &&
+                    expectReply == Stock53.CMD_STATUS + 1 && ++quietStatusReads >= 2) {
+                    quietStatusReads = 0
+                    renewNotifications(connection)
+                } else if (bytes > 0L || hasRecentAudioTraffic) quietStatusReads = 0
             }
             if (hello) throw GattWriteFailure("握手三次无回复")
             // Missing telemetry is not a link failure. Only a failed stock
@@ -990,6 +1004,35 @@ class K10BleManager(private val context: Context) {
                 pendingDeferred = null
                 pendingMatch = null
             }
+        }
+    }
+
+    // The command mutex is held. Refresh CCCD without calling markConnected
+    // or re-running a HELLO. A late descriptor cannot complete a newer one.
+    private suspend fun renewNotifications(connection: BluetoothGatt) {
+        if (connection !== gatt || hasRecentAudioTraffic) return
+        val rx = notifyChar ?: return
+        val cccd = rx.getDescriptor(K10Protocol.CCCD_UUID) ?: return
+        val value = if (rx.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0)
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+        val pending = CompletableDeferred<Int>()
+        renewingNotify = pending
+        try {
+            if (!connection.setCharacteristicNotification(rx, true)) return
+            val submitted = if (Build.VERSION.SDK_INT >= 33) {
+                connection.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                cccd.value = value
+                @Suppress("DEPRECATION")
+                connection.writeDescriptor(cccd)
+            }
+            if (!submitted) return
+            val status = withContext(NonCancellable) { withTimeoutOrNull(2000L) { pending.await() } }
+            if (status == null) throw GattWriteFailure("FFF3 通知订阅超时")
+            log(if (status == 0) "已重新订阅 FFF3，等待下一次状态回复" else "FFF3 订阅未确认（$status）")
+        } finally {
+            if (renewingNotify === pending) renewingNotify = null
         }
     }
 
@@ -1108,47 +1151,98 @@ class K10BleManager(private val context: Context) {
         return Stock53.liveStatus(sendCommand(frame,Stock53.CMD_STATUS+1,500).body)
     }
 
-    suspend fun mirrorStillOn(token: Long): Boolean {
-        check(token == generation)
-        val body = sendCommand(K10Protocol.makeAudioCommand(2), K10Protocol.REP_AUDIO, 1300L).body
-        return token == generation && body.size == 12 && body[1].toInt()==1 && body[9].toInt() and Mirror.PHONE != 0
+    private suspend fun <T> replyOrNull(token: Long, block: suspend () -> T): T? {
+        check(token == generation && canReadStock) { "手台连接已改变" }
+        return try { block() } catch (e: Exception) {
+            if (e is CancellationException || token != generation || !canReadStock ||
+                (e !is UsbReplyTimeout && !(e is IllegalStateException && e.message.orEmpty().startsWith("等待手台回复超时")))) throw e
+            null
+        }
+    }
+
+    private suspend fun mirrorCommand(op: Int, token: Long): K10AudioReply? = replyOrNull(token) {
+        val flags = if (op != 1) 0 else Mirror.PHONE or when {
+            isUsb -> 0
+            compactAudio && !delivery.shortOnly -> 0xc0
+            else -> 0x80
+        }
+        val frame = K10Protocol.packFrame(K10Protocol.CMD_AUDIO,byteArrayOf(op.toByte(),flags.toByte()))
+        val body = sendCommand(frame,K10Protocol.REP_AUDIO,if (op==1) 1500L else 900L).body
+        check(token == generation && body.size == 12 && body[11].toInt() and Mirror.PHONE != 0) {
+            "手机收听需要更新工作台固件和 NOR 资源"
+        }
+        check(body[0].toInt() == 0) { "手台忙，请退出插件或短波后再试" }
+        checkNotNull(K10AudioReply.decode(body))
+    }
+
+    // An idle channel can stay quiet indefinitely. A missing read is
+    // inconclusive, and cannot turn off playback or replay a START.
+    suspend fun mirrorStillOn(token: Long): Boolean? = audioMutex.withLock {
+        val state = mirrorCommand(2, token) ?: return@withLock null
+        if (!state.on || !state.hooked) return@withLock false
+        if (!isUsb && compactAudio && !delivery.shortOnly && !hasRecentAudioTraffic &&
+            delivery.missing(Stock53.BleAudio(state.capturing,241,(state.sent+state.dropped) and 0xffff))) {
+            delivery.useShortFrames()
+            log("镜像未收到完整的 241 B 音频，切换到 177 B")
+            val switched = mirrorCommand(1,token) ?: return@withLock null
+            return@withLock switched.on && switched.hooked
+        }
+        true
+    }
+
+    // Serialise the complete OFF sequence with respect to other audio changes.
+    // Only OFF is idempotent. Keep GATT open when its write completed.
+    private suspend fun stopAudioConfirmed(token: Long, phone: Boolean): Boolean {
+        audioOn = false
+        lastAudioFrameUptimeMs = 0
+        suspend fun request(op: Int) = replyOrNull(token) {
+            val reply = sendCommand(K10Protocol.makeAudioCommand(op),K10Protocol.REP_AUDIO,850L)
+            checkNotNull(K10AudioReply.decode(reply.body))
+        }
+        repeat(3) { attempt ->
+            val stopped = request(0)
+            if (stopped != null && stopped.status == 0 && !stopped.on) return true
+            if (attempt == 0) {
+                val state = request(2)
+                if (state != null && state.status == 0 && !state.on) return true
+            }
+            if (attempt < 2) delay(120L)
+        }
+        if (replyOrNull(token) { mirrorMeters() }?.audio == false) return true
+        if (phone) {
+            // No display reads during this wait. The 550-tick speaker
+            // lease can expire even if every OFF command was lost.
+            delay(5800L)
+            if (replyOrNull(token) { mirrorMeters() }?.audio == false) return true
+        }
+        val last = request(0)
+        return last != null && last.status == 0 && !last.on
     }
 
     suspend fun mirrorListen(on: Boolean, token: Long) = audioMutex.withLock {
         checkWorkbench()
         check(token == generation)
-        suspend fun request(op: Int): ByteArray {
-            check(token == generation)
-            val flags = if (op == 1) Mirror.PHONE or (if (isUsb) 0 else 0x80) else 0
-            val frame = K10Protocol.packFrame(K10Protocol.CMD_AUDIO,byteArrayOf(op.toByte(),flags.toByte()))
-            val body = sendCommand(frame,K10Protocol.REP_AUDIO,1600L).body
-            check(token == generation && body.size == 12 && body[11].toInt() and Mirror.PHONE != 0) {
-                "手机收听需要更新工作台固件和 NOR 资源"
-            }
-            check(body[0].toInt() == 0) { "手台忙，请退出插件或短波后再试" }
-            return body
+        if (!on) {
+            check(stopAudioConfirmed(token,true)) { "已停止本机播放，手台尚未确认关闭" }
+            return@withLock
         }
-        if (on) {
-            check(!audioOn && request(2)[1].toInt() == 0) { "电台收音已开启，请先关闭" }
-            delivery.start()
-            lastAudioFrameUptimeMs = 0
-            audioOn = true
-        }
+        check(!audioOn) { "电台收音已开启，请先关闭" }
+        val state = mirrorCommand(2,token) ?: mirrorCommand(2,token) ?: error("未收到收音状态")
+        check(!state.on || state.hooked) { "电台收音已开启，请先关闭" }
+        delivery.start()
+        lastAudioFrameUptimeMs = 0
+        audioOn = true
         try {
-            val result = request(if (on) 1 else 0)
-            check((result[1].toInt() != 0) == on && (!on || result[9].toInt() and Mirror.PHONE != 0)) {
-                "手台未确认收听状态"
+            val result = if (state.on) state else mirrorCommand(1,token) ?: mirrorCommand(2,token)
+            if (result == null) {
+                stopAudioConfirmed(token,true)
+                error("未收到手机收听回执，请重试")
             }
+            check(result.on && result.hooked) { "手台未确认收听状态" }
         } catch (e: Exception) {
-            if (token == generation) {
-                audioOn = false
-                // Stop renewing a possible mute lease after an ambiguous ACK.
-                if (on) runCatching { request(0) }.onFailure { if (token == generation) disconnect() }
-                else disconnect()
-            }
+            if (token == generation) audioOn = false
             throw e
         }
-        audioOn = on
     }
 
     suspend fun selectSide(side: Int) {
@@ -1337,6 +1431,7 @@ class K10BleManager(private val context: Context) {
 
     private suspend fun setAudio(op: Int, token: Long): Boolean {
         checkWorkbench()
+        if (op == 0) return stopAudioConfirmed(token,false)
         val start = op == 1
         if (start) {
             check(audioAllowed) { "请更新工作台固件，或在手台切换到原厂 APRS 上报模式" }
@@ -1358,9 +1453,13 @@ class K10BleManager(private val context: Context) {
                 try {
                     audioRequest(2)
                 } catch (timeout: Exception) {
-                    if (timeout is CancellationException || token != generation || !start || isUsb || !delivery.received) throw timeout
-                    log("已收到蓝牙音频帧，继续接收")
-                    return true
+                    if (timeout is CancellationException || token != generation || !start || !canReadStock) throw timeout
+                    if (delivery.received || replyOrNull(token) { mirrorMeters() }?.audio == true) {
+                        log("收音回执延迟，已确认手台开启收音")
+                        return true
+                    }
+                    stopAudioConfirmed(token,false)
+                    throw timeout
                 }
             }
             var retries = 0
