@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {run,connect,disconnect,connected,slots,installer,helperInfo} from './app.mjs?v=sync105';
+import {run,connect,disconnect,connected,slots,installer,helperInfo} from './app.mjs?v=sync106';
 const $=id=>document.getElementById(id);
 const host=window.K10Installer;
 const make=(tag,text,cls)=>{
@@ -32,7 +32,7 @@ upd.append(release,check,open,make('hr',''),make('h3','固件与应用'),
   action('奥维助手',()=>helperInfo()),
   make('hr',''),make('h3','使用与帮助'),help);
 document.querySelector('main').insertBefore(upd,document.querySelector('footer'));
-menu.append(title,make('p','正常开机后用 OTG 数据线连接，自动检查 NOR 资源。'));
+menu.append(title,make('p','正常开机后，从顶部选择「有线 USB」并连接，自动核对资源。'));
 before.prepend(menu);
 $('first').querySelector('h1').textContent='安装主固件';
 $('first').querySelector('p').textContent='选择适合手台的版本。首次使用请先备份。';
@@ -87,9 +87,6 @@ window.showTab=tab=>{
   document.body.dataset.tab=tab;
   window.scrollTo(0,0);
   if(tab==='slots')sync();
-};
-window.connectForSlots=()=>{
-  if(!busy && !document.querySelector('dialog[open]'))host.action('connectSlots');
 };
 window.slotConnection=on=>{
   if(busy || on===connected())return;
