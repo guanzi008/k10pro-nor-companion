@@ -251,6 +251,23 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             android.find("A一二三四五六七B",contains=True)
             print("Live A/B 16-byte GB2312 names OK",flush=True)
         print("Battery 7.60 V", flush=True)
+        if options.settings and not options.tnc:
+            android.tap("设置")
+            android.find("8.01.53 · 工作台已就绪")
+            android.tap("进入固件页")
+            android.find("安装主固件",contains=True,timeout=35)
+            android.tap("设置")
+            android.tap("Read Radio")
+            android.find("设置已读取",timeout=18)
+            if options.shots:(options.shots/"settings.png").write_bytes(android.run("exec-out","screencap","-p"))
+            android.tap("检查资源")
+            android.find("应用目录",contains=True,timeout=30)
+            if options.shots:(options.shots/"slots.png").write_bytes(android.run("exec-out","screencap","-p"))
+            android.find("已连接 · 蓝牙")
+            android.tap("镜像")
+            android.find("RSSI 157",contains=True)
+            print("Settings → firmware → settings read → slots → mirror, BLE retained",flush=True)
+            return
         if options.tnc:
             android.tap("地图")
             android.tap("TNC")
@@ -269,6 +286,60 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             toggleAt("K10 Pro 全功能")
             android.tap("确认开启")
             android.find("全功能已开启",contains=True)
+            if options.relay:
+                android.tap("镜像")
+                android.find("RSSI 157",contains=True)
+                android.find("-81.5 dBm",contains=True)
+                if options.shots:(options.shots/"meter.png").write_bytes(android.run("exec-out","screencap","-p"))
+                audio()
+                assert finished.wait(22),"missing relay transmissions"
+                android.tap("地图")
+                android.tap("TNC")
+                android.find("中继 2",contains=True)
+                android.find("回执 1",contains=True)
+                android.find("重复 1",contains=True)
+                if options.shots:(options.shots/"relay.png").write_bytes(android.run("exec-out","screencap","-p"))
+                print("Idle mirror: live RSSI, burst, ACK priority, duplicate and busy recovery OK",flush=True)
+                if options.relay_edges:
+                    audio("relay-stale")
+                    android.find("信道已切换",timeout=10,contains=True)
+                    audio("relay-check-stale")
+                    # Let a full 07B1 poll observe the return to the original VFO.
+                    time.sleep(3.3)
+                    audio("relay-lost")
+                    android.find("发射未确认",timeout=18,contains=True)
+                    audio("relay-check-lost")
+                    time.sleep(1)
+                    print("Queued channel switch skipped; no resend after a lost TX confirmation",flush=True)
+                toggleAt("K10 Pro 全功能")
+                if options.settings:
+                    android.tap("过境")
+                    android.find("中国空间站",contains=True)
+                    android.tap("中国空间站")
+                    if options.shots:(options.shots/"pass.png").write_bytes(android.run("exec-out","screencap","-p"))
+                    android.tap("更新")
+                    android.find("检查更新",contains=True,timeout=30)
+                    android.tap("设置")
+                    android.find("8.01.53 · 工作台已就绪")
+                    android.tap("进入固件页")
+                    android.find("安装主固件",contains=True,timeout=30)
+                    android.tap("设置")
+                    android.tap("Read Radio")
+                    android.find("设置已读取")
+                    toggleAt("Dual Watch (TDR)")
+                    time.sleep(4)
+                    android.find("Unsaved changes")
+                    android.tap("Read Radio")
+                    android.find("重新读取手台设置？")
+                    android.tap("取消")
+                    android.find("Unsaved changes")
+                    if options.shots:(options.shots/"settings.png").write_bytes(android.run("exec-out","screencap","-p"))
+                    android.tap("检查资源")
+                    android.find("应用目录",contains=True,timeout=30)
+                    if options.shots:(options.shots/"slots.png").write_bytes(android.run("exec-out","screencap","-p"))
+                    android.find("已连接 · 蓝牙")
+                    print("Pass, updates, firmware, settings draft across polling and slots OK",flush=True)
+                return
             toggleAt("后台接收与转发")
             time.sleep(1)
             services=android.run("shell","dumpsys","activity","services",PACKAGE).decode()
@@ -408,8 +479,21 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
     until = None
     recovering = False
     drop_stop = options.drop_stop_ack
+    tx=0
     while True:
         request, link = await incoming.get()
+        if options.relay and request.startswith("abcd8800dd02") and tx==0:
+            # Emulate an explicit busy rejection before CPS submission.
+            body=bytes.fromhex("de02040001000000")
+            crc=65535
+            for b in body:
+                crc^=b
+                for _ in range(8):
+                    crc=(crc>>1) ^ (0x8408 if crc&1 else 0)
+            await radio.notify_subscriber(link,notify,b"\xab\xcd\x08\x00"+body+(crc^65535).to_bytes(2,"little")+b"\xdc\xba")
+            tx=1
+            print("Simulated busy response before RF entry",flush=True)
+            continue
         if request == "audio-next" and ROBOT is not None:
             size = 177 if drop_long else 241
             reply = ROBOT[count*size:(count+1)*size].hex().encode()
@@ -467,6 +551,11 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
             print("Single notification for both VFOs", flush=True)
             if saved_only:
                 continue
+        if options.relay_edges and request.startswith("abcd8800dd02") and tx>=4:
+            assert tx==4 and bytes.fromhex(reply.decode())[8]==0
+            tx+=1
+            print("Dropping 02DE after accepted TX",flush=True)
+            continue
         if reply != b"-" and link is not None:
             data = bytes.fromhex(reply.decode())
             offset = 0
@@ -476,6 +565,15 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
                 for start in range(0,len(frame),payload):
                     await radio.notify_subscriber(link, notify, frame[start:start + payload])
                 offset += length
+            if options.relay and request.startswith("abcd8800dd02"):
+                print("APRS result",data[8],flush=True)
+                assert data[8]==0
+                tx+=1
+                if tx==4:
+                    board.stdin.write(b"relay-check\n")
+                    await board.stdin.drain()
+                    assert (await board.stdout.readline()).strip()==b"-"
+                    finished.set()
             if request == "audio-open" and drop_long:
                 # Lose every long notification but leave control traffic and
                 # squelch events intact. Advance the ARM counters, not a mock.
@@ -527,7 +625,7 @@ async def run(args):
     payload = args.mtu - 3
     fixture = Path(__file__).with_name("arm-ble.py")
     board = await asyncio.create_subprocess_exec(
-        sys.executable, fixture, args.archive.resolve(), args.variant, "--turnaround", *(["--panel"] if args.mirror else []), *(["--long-name"] if args.long_name else []), *([] if args.preinstalled else ["--install"]),
+        sys.executable, fixture, args.archive.resolve(), args.variant, "--turnaround", *(["--panel"] if args.mirror or args.relay or args.settings else []), *(["--long-name"] if args.long_name else []), *([] if args.preinstalled else ["--install"]),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     try:
         async with await open_transport(f"tcp-client:127.0.0.1:{args.hci_port}") as hci:
@@ -540,7 +638,10 @@ async def run(args):
 
             resumed = asyncio.Event()
 
-            def start_stream():
+            def start_stream(command="relay-rx"):
+                if args.relay:
+                    loop.call_soon_threadsafe(incoming.put_nowait,(command,active[-1]))
+                    return
                 if args.mirror_reconnect and finished.is_set():
                     asyncio.run_coroutine_threadsafe(active[-1].disconnect(),loop).result(timeout=7)
                     return
@@ -638,6 +739,9 @@ if __name__ == "__main__":
     parser.add_argument("--sstv",action="store_true",help="test the dedicated SSTV screen with --robot36")
     parser.add_argument("--usb-absent",action="store_true")
     parser.add_argument("--persist",action="store_true")
+    parser.add_argument("--settings",action="store_true")
+    parser.add_argument("--relay-edges",action="store_true")
+    parser.add_argument("--relay",action="store_true")
     parser.add_argument("--tnc",action="store_true")
     parser.add_argument("--shortwave",action="store_true")
     parser.add_argument("--mirror-reconnect",action="store_true")
@@ -656,6 +760,9 @@ if __name__ == "__main__":
     parser.add_argument("--long-name",action="store_true",help="exercise 16-byte GB2312 names on both live sides")
     parser.add_argument("--robot36",type=Path,help="ARM Robot 36 wire capture, 177 B for --drop-long, otherwise 241 B")
     options = parser.parse_args()
+    if options.relay_edges:options.relay=True
+    if options.relay:
+        options.audio=options.tnc=True
     if options.sstv:
         if not options.robot36 or options.mirror or options.saved_only or options.compact_only:
             parser.error("--sstv requires --robot36 and a live radio")

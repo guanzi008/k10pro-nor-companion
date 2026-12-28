@@ -106,6 +106,11 @@ try{
     await page.setViewportSize({width,height:600});
     for(const section of ['slots','fw','updates']){
       await tab(section);
+      if(section==='slots'){
+        await page.waitForSelector('#connection .app-tools');
+        assert.match(await page.innerText('#connection .app-tools'),/应用与资源/);
+        assert(await page.isVisible('#catalog'));
+      }
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),section+' '+width);
     }
   }

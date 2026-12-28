@@ -45,6 +45,7 @@ class WorkbenchRadio(Radio):
 
 board_class = WorkbenchRadio if install or "--serial" in sys.argv else Radio
 board = board_class(variant, fixture(assets=not install and "--legacy" not in sys.argv))
+board.radio.update({0x67: 157, 0x65: 24, 0x63: 9})
 board.put(SI_PRESENT, 0)
 board.loop()
 # Simulate the stock six-threshold gauge and four-sample battery average.
@@ -301,6 +302,37 @@ for line in sys.stdin:
     elif item == "local-menu":
         board.key(17)
         reply = drain()
+    elif item == "relay-rx":
+        def addr(s,last=False):
+            call,_,ssid=s.partition("-")
+            return bytes([ord(c)*2 for c in call.ljust(6)]+[0x60+int(ssid or 0)*2+last])
+        tx_frames.clear()
+        prefix=addr("APRS")+addr("N1ABC")+addr("WIDE1-1",True)+bytes((3,240))
+        reply=b""
+        for body in [b">one",b">two",b">one",b":N0TEST-7 :Hello{72",b"}XYZ>APRS:ignored"]:
+            board.report(prefix+body)
+            reply+=drain()
+    elif item=="relay-stale":
+        tx_frames.clear()
+        board.report(prefix+b">stale")
+        reply=drain()
+        board.put(0x200023e8+16,1)
+    elif item=="relay-check-stale":
+        assert not tx_frames,tx_frames
+        board.put(0x200023e8+16,0)
+        reply=drain()
+    elif item=="relay-lost":
+        board.report(prefix+b">unconfirmed")
+        reply=drain()
+    elif item=="relay-check-lost":
+        assert len(tx_frames)==1 and tx_frames[0][23:-2]==b">unconfirmed",tx_frames
+        reply=b""
+    elif item=="relay-check":
+        assert len(tx_frames)==3,tx_frames
+        assert b":N1ABC    :ack72" in tx_frames[0]
+        assert [f[23:-2] for f in tx_frames[1:]]==[b">one",b">two"]
+        assert all(f[14:20]==bytes(ord(c)<<1 for c in "N0TEST") and f[20]==0xef for f in tx_frames[1:])
+        reply=b""
     elif item == "aprs-rx":
         board.report(bytes.fromhex("82a0a4a64040e09c60868298986103f0") + b"!4000.00N/11600.00E>TEST")
         reply = drain()
