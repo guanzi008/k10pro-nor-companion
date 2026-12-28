@@ -65,7 +65,11 @@ class RadioRelay {
             fun from(status:Stock53.LiveStatus):Channel?{
                 if(status.control!=0 || status.audio)return null
                 val channel=status.sides.getOrNull(status.activeSide)?:return null
-                if(channel.isEmpty)return null
+                val receiving=status.sides.getOrNull(status.receiveSide)?:return null
+                // The RF indication carries no frequency. A/B may be listening
+                // on a different band, and the stock sender uses the main VFO.
+                if(channel.isEmpty || receiving.rxFreq10Hz!=channel.rxFreq10Hz ||
+                    channel.txOffset10Hz!=0L)return null
                 return Channel(status.activeSide,channel.index,channel.rxFreq10Hz,channel.txOffset10Hz,channel.offsetDir)
             }
         }

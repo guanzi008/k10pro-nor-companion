@@ -94,6 +94,20 @@ class AprsControlTest {
         assertEquals(RadioRelay.Decision.INELIGIBLE,q.offer(cfg,wrapped,4000))
         assertEquals(0,q.size)
     }
+    @Test fun automaticTxRequiresSameFrequency(){
+        val main=K10Channel(index=1,rxFreq10Hz=14464000L)
+        val other=main.copy(index=2,rxFreq10Hz=43500000L)
+        val status=Stock53.LiveStatus(0,0,1,0,0,0,0,0,false,false,null,listOf(main,other))
+        val channel=RadioRelay.Channel.from(status)
+        assertNotNull(channel)
+        assertNull(RadioRelay.Channel.from(status.copy(receiveSide=1)))
+        assertNull(RadioRelay.Channel.from(status.copy(activeSide=1)))
+        assertEquals(channel,RadioRelay.Channel.from(status.copy(receiveSide=1,sides=listOf(main,main.copy(index=3)))))
+        val split=main.copy(txOffset10Hz=60000L,offsetDir=K10OffsetDirection.PLUS)
+        assertNull(RadioRelay.Channel.from(status.copy(sides=listOf(split,other))))
+        assertNull(RadioRelay.Channel.from(status.copy(control=1)))
+        assertNull(RadioRelay.Channel.from(status.copy(audio=true)))
+    }
     @Test fun tiles() {
         val (y,x)=MapCoords.project(39.9,116.4,true)
         assertEquals(39.9014,y,0.0002);assertEquals(116.4062,x,0.0002)

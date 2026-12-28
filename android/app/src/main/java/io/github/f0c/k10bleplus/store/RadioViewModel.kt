@@ -401,8 +401,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         val expired=relay.expire(clock())
         if(expired>0)decision("报文已过期",skip=expired)
         val channel=latestChannel
-        if(channel==null || audio.wanted.value || ble.audioOn || ble.usingSlots){
+        if(audio.wanted.value || ble.audioOn || ble.usingSlots){
             decision("收音或槽位正在占用手台",skip=1)
+            return
+        }
+        if(channel==null){
+            decision("无法确认同频收发，跳过转发",skip=1)
             return
         }
         when(runCatching{relay.offer(cfg,frame,clock(),channel)}.getOrNull()){
@@ -477,10 +481,15 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     val fresh=ble.mirrorMeters()
                     if(!allowed())return@launch
                     val observed=fresh?.let(RadioRelay.Channel::from)
-                    if(observed!=null)latestChannel=observed
+                    if(fresh!=null)latestChannel=observed
                     if(observed==null || observed!=item.channel){
                         relay.discard(item)
-                        decision(if(fresh==null)"无法确认当前信道" else "信道已切换或手台非空闲",skip=1)
+                        decision(when {
+                            fresh==null->"无法确认当前信道"
+                            fresh.activeSide!=item.channel?.side->"信道已切换，跳过旧报文"
+                            observed==null->"无法确认同频收发，跳过转发"
+                            else->"信道已切换，跳过旧报文"
+                        },skip=1)
                         return@launch
                     }
                 }else _rfNote.value="等待手台发射回执…"

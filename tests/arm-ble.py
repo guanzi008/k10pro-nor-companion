@@ -321,6 +321,14 @@ for line in sys.stdin:
         assert not tx_frames,tx_frames
         board.put(0x200023e8+16,0)
         reply=drain()
+    elif item=="relay-other-vfo":
+        board.put_u32(0x20000188,0x20002b88)
+        board.report(prefix+b">different receiver")
+        reply=drain()
+    elif item=="relay-check-other-vfo":
+        assert not tx_frames,tx_frames
+        board.put_u32(0x20000188,0x20002b0c)
+        reply=drain()
     elif item=="relay-lost":
         board.report(prefix+b">unconfirmed")
         reply=drain()

@@ -72,7 +72,7 @@ internal fun RfControls(vm:RadioViewModel,messages:Boolean){
             TextButton(onClick={vm.loadAprs()},enabled=ready && !sending){Text("读配置")}
         }
         if(!messages){
-            Text("短信、自动回执、同频数字中继和手动信标。只处理手台实时收到的射频包。",style=MaterialTheme.typography.bodySmall)
+            Text("短信、自动回执、同频数字中继和手动信标。仅在接收频率与主侧收发频率一致时自动回执和中继。",style=MaterialTheme.typography.bodySmall)
             if(full){
                 Text("待发 ${stats.pending}    中继 ${stats.relayed}    回执 ${stats.ack}    失败 ${stats.failed}",style=MaterialTheme.typography.bodySmall)
                 Text("重复 ${stats.duplicates}    跳过 ${stats.skipped}  ·  ${stats.last}",style=MaterialTheme.typography.bodySmall,color=Accent)

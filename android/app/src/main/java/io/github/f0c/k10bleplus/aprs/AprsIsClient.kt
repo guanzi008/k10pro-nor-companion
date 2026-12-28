@@ -226,7 +226,8 @@ class AprsIsClient internal constructor(private val port:Int=14580) {
         }
         private fun blocked(path: String): Boolean {
             val u = path.uppercase(Locale.US)
-            return listOf("TCPIP", "TCPXX", "NOGATE", "RFONLY").any { u.contains(it) }
+            return listOf("TCPIP", "TCPXX", "NOGATE", "RFONLY").any { u.contains(it) } ||
+                u.split(',').any { it.trim().startsWith("QA") }
         }
 
         /**

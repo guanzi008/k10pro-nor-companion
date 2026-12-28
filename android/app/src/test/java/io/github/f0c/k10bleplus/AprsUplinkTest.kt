@@ -43,6 +43,7 @@ class AprsUplinkTest {
                     client.gateRfPacket(rx(">一"),call)
                     client.gateRfPacket(rx(">一","WIDE2-1"),call)
                     client.gateRfPacket(rx(">BAD","NOGATE"),call)
+                    client.gateRfPacket(rx(">LOOP","WIDE1-1,QAR,N1ABC"),call)
                     client.gateRfPacket(rx(">two").copy(direction=AprsDirection.NET),call)
                     client.gateRfPacket(rx(">2"),call)
                     assertEquals("N1ABC>APRS,WIDE1-1,qAO,N0TEST-7:>一",reader.readLine())

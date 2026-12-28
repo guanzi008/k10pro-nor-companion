@@ -306,6 +306,11 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
                     audio("relay-check-stale")
                     # Let a full 07B1 poll observe the return to the original VFO.
                     time.sleep(3.3)
+                    audio("relay-other-vfo")
+                    android.find("无法确认同频收发",timeout=12,contains=True)
+                    audio("relay-check-other-vfo")
+                    print("A selected, B receiving elsewhere: no cross-channel relay",flush=True)
+                    time.sleep(3.3)
                     audio("relay-lost")
                     android.find("发射未确认",timeout=18,contains=True)
                     audio("relay-check-lost")
