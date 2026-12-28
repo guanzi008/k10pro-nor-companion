@@ -4,6 +4,7 @@ package io.github.f0c.k10bleplus.store
 import android.os.SystemClock
 import io.github.f0c.k10bleplus.audio.K10AudioEngine
 import io.github.f0c.k10bleplus.ble.K10BleManager
+import io.github.f0c.k10bleplus.protocol.Stock53
 import io.github.f0c.k10bleplus.protocol.Mirror
 import io.github.f0c.k10bleplus.protocol.readU16LE
 import kotlinx.coroutines.CancellationException
@@ -25,8 +26,10 @@ data class MirrorState(
     val failed: Boolean = false,
     val frameMs: Long = 0,
     val fps: Float = 0f,
-    val voltage: Int? = null,
-    val signal: Int? = null,
+    val meter: Stock53.LiveStatus? = null,
+    val meterLate:Boolean=false,
+    val sampledAt:Long=0,
+    val carrier:Boolean=false,
     val releaseId: Int = 0
 )
 
@@ -42,6 +45,12 @@ class MirrorController(
     private var worker: Job? = null
     private var current: Session? = null
     val active get() = worker?.isActive == true
+    val permitsRelay get() = !active || current?.let {
+        !it.closed && it.ready && !it.held && !it.sent && !it.wantAudio && !it.listening &&
+            it.keys.isEmpty() && it.now()>=it.keyAt && !state.value.switching
+    }==true
+    var sendingPacket=false
+        set(value){field=value;current?.wake?.trySend(Unit)}
 
     private var resumeAddress:String?=null
     private var resumeUntil=0L
@@ -72,6 +81,11 @@ class MirrorController(
 
     var frameRate = 4
     var sampleMeters = true
+        set(value){
+            field=value
+            current?.let { it.nextMeter=0;it.wake.trySend(Unit) }
+        }
+    var onMeters:((Stock53.LiveStatus)->Unit)?=null
     var paused = false
         set(value) {
             field=value
@@ -123,19 +137,19 @@ class MirrorController(
             }
         }
         fun listen(on: Boolean) {
-            if (!ready || held || sent || closed || state.value.switching) return
+            if (!ready || held || sent || closed || sendingPacket || state.value.switching) return
             wantAudio = on
             wake.trySend(Unit)
         }
         fun talk(down: Boolean) {
-            if (down && (!ready || !state.value.canTalk || closed || sent || held ||
+            if (down && (sendingPacket || !ready || !state.value.canTalk || closed || sent || held ||
                         state.value.switching || keys.isNotEmpty() || now() < keyAt)) return
             held = down
             if (!down) update { it.copy(talking=false) }
             wake.trySend(Unit)
         }
         fun now() = SystemClock.elapsedRealtime()
-        fun urgent() = closed || !connected() || (sent && (!held || now() >= holdAt)) ||
+        fun urgent() = sendingPacket || closed || !connected() || (sent && (!held || now() >= holdAt)) ||
             (held && !sent) || (!held && keys.isNotEmpty() && now() >= keyAt)
 
         suspend fun audioChange(on: Boolean) {
@@ -243,6 +257,10 @@ class MirrorController(
             var previous = 0L
             try {
                 while (!closed && connected()) {
+                    if(sendingPacket && !sent && !held){
+                        withTimeoutOrNull(100L){wake.receive()}
+                        continue
+                    }
                     if (!sent && !held && listening != wantAudio) {
                         audioMisses=0
                         audioChange(wantAudio)
@@ -261,7 +279,9 @@ class MirrorController(
                     if (closed || !connected()) break
                     // A full LCD packet queued behind ADPCM can overflow the
                     // module. During a burst send only the silent lease renewal.
-                    if (listening && !radio.isUsb && radio.reserveForAudio && !urgent() && !held && !sent && !single) {
+                    val streaming=listening && !radio.isUsb && radio.reserveForAudio
+                    if(state.value.carrier!=streaming)update{it.copy(carrier=streaming)}
+                    if (streaming && !urgent() && !held && !sent && !single) {
                         if (now()>=nextKeep) {
                             radio.keepMirror(token)
                             nextKeep=now()+2100
@@ -318,15 +338,18 @@ class MirrorController(
                     }
                     previous=ended
                     // Meter polls share the same command queue as the screen.
-                    // Never delay a hold, UP, pending key or active audio.
-                    if (sampleMeters && ready && !urgent() && !held && !sent && !listening && now()>=nextMeter) {
-                        nextMeter=now()+4000
+                    // Leave the BLE link to audio as soon as squelch opens.
+                    if (sampleMeters && ready && !urgent() && !held && !sent && !paused &&
+                        (!listening || radio.isUsb || !radio.reserveForAudio && nextCheck-now()>900) && now()>=nextMeter) {
+                        nextMeter=now()+when{radio.isUsb->900L;listening->4000L;else->1800L}
                         try {
-                            val meter=radio.mirrorMeters()
-                            update { it.copy(voltage=meter?.gauge?.centivolts,
-                                signal=meter?.rssi?.takeIf { raw->raw>0 }?.let { raw->raw/2-160 }) }
+                            val meter=checkNotNull(radio.mirrorMeters())
+                            if(!closed && connected()){
+                                update { it.copy(meter=meter,sampledAt=now(),meterLate=false) }
+                                onMeters?.invoke(meter)
+                            }
                         } catch(e:CancellationException){throw e}
-                        catch(_:Exception){ update {it.copy(voltage=null,signal=null)} }
+                        catch(_:Exception){update {it.copy(meterLate=true)}}
                     }
                     val interval = when {
                         sent && radio.isUsb -> (holdAt-now()).coerceIn(1,145)

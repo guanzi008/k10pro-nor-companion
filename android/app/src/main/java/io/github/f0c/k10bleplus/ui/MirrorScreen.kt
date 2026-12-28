@@ -76,6 +76,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
     }
     val remote = vm.mirror
     val status by remote.display.collectAsState()
+    val sending by vm.packetSending.collectAsState()
     var paused by remember { mutableStateOf(false) }
     var meters by remember { mutableStateOf(remote.sampleMeters) }
     val link by vm.ble.state.collectAsState()
@@ -122,7 +123,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
     val live = enabled && status.screen!=null
     val tile: @Composable (String,Int,Modifier)->Unit={label,code,modifier->
         val ptt=code==Mirror.PTT
-        val available=live && !paused && (!ptt || status.canTalk)
+        val available=live && !paused && !sending && (!ptt || status.canTalk)
         var down by remember {mutableStateOf(false)}
         val shape=RoundedCornerShape(9.dp)
         val fill=when{
@@ -199,13 +200,49 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
                     Text(" 反色",fontSize=13.sp,color=Muted)
                 }
                 Spacer(Modifier.weight(1f))
-                Text(if(!live)"等待连接" else if(paused)"已暂停" else String.format(Locale.US,"%d ms · %.1f 帧/秒",status.frameMs,status.fps),
+                Text(if(!live)"等待连接" else if(paused)"已暂停" else if(status.carrier)"收听中 · 暂停读屏" else String.format(Locale.US,"%d ms · %.1f 帧/秒",status.frameMs,status.fps),
                     fontSize=12.sp,color=Muted)
                 Spacer(Modifier.width(10.dp))
                 Text("存 PNG",Modifier.clickable(enabled=live && !status.talking){
                     frozen=status.screen?.copyOf()
                     saver.launch("K10-"+System.currentTimeMillis()+".png")
                 }.padding(vertical=4.dp),color=if(live)Accent else Muted,fontSize=12.sp)
+            }
+            if(live){
+                val data=status.meter
+                var seconds by remember{mutableLongStateOf(0L)}
+                LaunchedEffect(status.sampledAt){
+                    while(status.sampledAt>0){
+                        seconds=(android.os.SystemClock.elapsedRealtime()-status.sampledAt)/1000
+                        kotlinx.coroutines.delay(1000)
+                    }
+                }
+                val age=when{
+                    !meters->"已暂停"
+                    status.talking||status.carrier||sending||paused->if(data==null)"采集暂停" else "暂停 · 上次读数"
+                    status.meterLate->"更新延迟"
+                    data==null->"读取中"
+                    seconds>3->seconds.toString()+" 秒前"
+                    else->"实时"
+                }
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text("电量与信号",fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+                    Text(age,Modifier.weight(1f).padding(horizontal=7.dp),color=Muted,fontSize=12.sp)
+                    Switch(meters,{meters=it;remote.sampleMeters=it},Modifier.height(32.dp))
+                }
+                if(data!=null){
+                    val side=if(data.receiveSide==0)"A" else "B"
+                    val strength=if(data.rssi in 1..511)String.format(Locale.US,"%.1f dBm",data.rssi/2.0-160) else "暂无读数"
+                    val voltage=data.gauge?.centivolts?.let {String.format(Locale.US,"%.2f V",it/100.0)}
+                        ?:"ADC "+data.battery
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Text("$side 接收  $strength",Modifier.weight(1f),fontWeight=FontWeight.Bold,
+                            color=if(age=="实时")Accent else Muted,fontSize=16.sp)
+                        Text(voltage,color=Ink,fontSize=15.sp)
+                    }
+                    Text("RSSI ${data.rssi}    噪声 ${data.noise}    干扰 ${data.glitch}",fontSize=13.sp,color=Muted)
+                }
+                if(sending)Text("手台正在发送 APRS",fontSize=12.sp,color=Accent)
             }
             if(enabled && status.failed)CompactButton("重新读屏"){retry++}
         }
@@ -245,13 +282,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
                     paused=!paused;remote.paused=paused
                 }
                 CompactButton("抓一帧",live && !status.talking){remote.snapshot()}
-                CompactButton("采集电量与信号",primary=meters){meters=!meters;remote.sampleMeters=meters}
-            }
-            if(meters && live) {
-                val volts=status.voltage?.let {String.format(Locale.US,"%.2f V",it/100.0)} ?: "--"
-                val strength=status.signal?.let {"$it dBm"} ?: "--"
-                Text(if(status.talking || status.listening || paused)"电量和信号采样暂停" else "电池 $volts    信号 $strength",
-                    fontSize=13.sp,color=Muted)
+
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
@@ -266,7 +297,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
                 Text(if(status.listening && live) "手台静音" else "开启后手台静音",
                     Modifier.weight(1f).padding(horizontal=8.dp),style=MaterialTheme.typography.bodySmall)
                 Switch(status.listening && live,{remote.listen(it)},
-                    enabled=live && !paused && !status.switching && !status.talking )
+                    enabled=live && !paused && !sending && !status.switching && !status.talking )
             }
             Text(block ?: status.note,style=MaterialTheme.typography.bodyMedium,
                 color=if(status.talking) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)

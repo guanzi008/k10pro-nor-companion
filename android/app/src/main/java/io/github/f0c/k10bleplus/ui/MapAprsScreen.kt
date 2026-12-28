@@ -104,6 +104,7 @@ fun MapAprsScreen(vm: RadioViewModel, target:Int, focusPass:SatellitePass?, choo
     )
 
     val isBusy by vm.isBusy.collectAsState()
+    val banner by vm.statusBanner.collectAsState()
     Scaffold(
         topBar = {
             if(!compact)TopAppBar(
@@ -133,6 +134,8 @@ fun MapAprsScreen(vm: RadioViewModel, target:Int, focusPass:SatellitePass?, choo
                 }
             }
 
+            if(isBusy || banner?.contains("机身 APRS")==true || banner?.startsWith("请先结束收音")==true || banner?.contains("APRS-IS")==true)
+                Text(banner.orEmpty(),Modifier.padding(horizontal=14.dp,vertical=4.dp),style=MaterialTheme.typography.bodySmall)
             when (subTab) {
                 0 -> AprsMapBody(vm,target,focusPass,choose,pass)
                 1 -> AprsMonitorBody(vm)
@@ -526,7 +529,7 @@ private fun AprsTncBody(vm: RadioViewModel) {
                     Text("$isGated / $isRx", fontFamily = FontFamily.Monospace)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("登录状态")
+                    Text("登录状态",modifier=Modifier.padding(end=8.dp))
                     Text(
                         when(isState){
                             AprsIsState.LOGGED->if(isVerified)"已验证 · $igateServer" else "只接收 · $igateServer"

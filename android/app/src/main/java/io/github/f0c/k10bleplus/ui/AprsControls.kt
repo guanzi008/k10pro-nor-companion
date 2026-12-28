@@ -29,6 +29,8 @@ internal fun RfControls(vm:RadioViewModel,messages:Boolean){
     val full by vm.full.collectAsState()
     val ready by vm.liveReady.collectAsState()
     val note by vm.rfNote.collectAsState()
+    val stats by vm.relayStats.collectAsState()
+    val sending by vm.packetSending.collectAsState()
     val background by vm.background.collectAsState()
     val notify=androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
@@ -55,7 +57,7 @@ internal fun RfControls(vm:RadioViewModel,messages:Boolean){
                 when(confirm){
                     "短信"->"收件人 $to\n$text"
                     "信标"->"发送当前位置 "+(obs?.let{"%.5f, %.5f".format(it.lat,it.lon)}?:"等待定位")
-                    else->"自动回复发给本台的编号短信，并按本台呼号或 WIDE1-1 路径同频中继。重连同一手台且呼号一致后自动恢复。不会启用定时发射。"
+                    else->"自动回复本台编号短信，按本台呼号或 WIDE1-1 同频中继。镜像空闲时也会转发。蓝牙按设备和呼号、USB 按呼号恢复。不开启定时信标。"
                 })},
             confirmButton={TextButton(onClick={
                 when(confirm){"短信"->vm.sendMessage(to,text);"信标"->vm.sendBeacon();else->vm.setFull(true)}
@@ -67,10 +69,14 @@ internal fun RfControls(vm:RadioViewModel,messages:Boolean){
         Row(verticalAlignment=Alignment.CenterVertically){
             Text(if(messages)"通过手台发短信" else "K10 Pro 全功能",Modifier.weight(1f))
             if(!messages)Switch(full,{if(it)confirm="全功能" else vm.setFull(false)},enabled=full||current!=null)
-            TextButton(onClick={vm.loadAprs()},enabled=ready){Text("读配置")}
+            TextButton(onClick={vm.loadAprs()},enabled=ready && !sending){Text("读配置")}
         }
         if(!messages){
             Text("短信、自动回执、同频数字中继和手动信标。只处理手台实时收到的射频包。",style=MaterialTheme.typography.bodySmall)
+            if(full){
+                Text("待发 ${stats.pending}    中继 ${stats.relayed}    回执 ${stats.ack}    失败 ${stats.failed}",style=MaterialTheme.typography.bodySmall)
+                Text("重复 ${stats.duplicates}    跳过 ${stats.skipped}  ·  ${stats.last}",style=MaterialTheme.typography.bodySmall,color=Accent)
+            }
             Row(verticalAlignment=Alignment.CenterVertically){
                 Text("后台接收与转发",Modifier.weight(1f))
                 Switch(background,{ on->
@@ -80,11 +86,11 @@ internal fun RfControls(vm:RadioViewModel,messages:Boolean){
                     else vm.setBackground(on)
                 })
             }
-            OutlinedButton(onClick={confirm="信标"},enabled=current!=null && obs!=null){Text(if(obs==null)"信标 · 等待定位" else "发送位置信标")}
+            OutlinedButton(onClick={confirm="信标"},enabled=!sending && current!=null && obs!=null){Text(if(obs==null)"信标 · 等待定位" else "发送位置信标")}
         }else{
             OutlinedTextField(to,{to=it.uppercase().take(9)},label={Text("对方呼号和 SSID")},singleLine=true,modifier=Modifier.fillMaxWidth())
             OutlinedTextField(text,{text=it.take(67)},label={Text("短信 · "+text.toByteArray().size+"/67 字节")},modifier=Modifier.fillMaxWidth(),maxLines=2)
-            Button(onClick={confirm="短信"},enabled=current!=null && RadioAprs.validCall(to) &&
+            Button(onClick={confirm="短信"},enabled=!sending && current!=null && RadioAprs.validCall(to) &&
                 text.isNotBlank() && text.toByteArray().size<=67){Text("发送短信")}
         }
         Text((current?.let{it.call+" · "}?:"")+note,style=MaterialTheme.typography.bodySmall,color=Accent)
