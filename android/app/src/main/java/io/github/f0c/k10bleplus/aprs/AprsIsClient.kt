@@ -17,6 +17,8 @@ import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.update
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
@@ -24,7 +26,26 @@ import java.util.Locale
 
 enum class AprsIsState { OFF, CONNECTING, LOGGED }
 
-class AprsIsClient {
+class AprsIsClient internal constructor(private val port:Int=14580) {
+    private class Uplink(val call:String,val connection:Socket) {
+        val lines=Channel<ByteArray>(32)
+        private val recent=mutableMapOf<String,Long>()
+        @Synchronized fun offer(pkt:AprsPacket,data:ByteArray):Boolean{
+            val now=System.nanoTime()
+            recent.entries.removeAll{now-it.value>30_000_000_000L}
+            val key=pkt.source+">"+pkt.destination+":"+pkt.rawInfo?.toString(Charsets.ISO_8859_1)
+            if(key in recent)return true
+            if(lines.trySend(data).isFailure)return false
+            recent[key]=now
+            return true
+        }
+    }
+    @Volatile private var uplink:Uplink?=null
+    private fun retireWriter(){
+        uplink?.lines?.cancel()
+        uplink=null
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _state = MutableStateFlow(AprsIsState.OFF)
@@ -60,7 +81,6 @@ class AprsIsClient {
     }
 
     /** Connects, and connects again 10 s after a lost link until [disconnect]. */
-    @Volatile private var loggedCall=""
     fun connect(
         host: String,
         callsign: String,
@@ -76,7 +96,6 @@ class AprsIsClient {
         require(pass == "-1" || pass.matches(Regex("[0-9]{1,5}"))) { "APRS-IS 登录口令格式不符" }
         disconnect()
         val gen = synchronized(lock) { generation }
-        loggedCall=callsign
         val targetHost = if (host == "auto") "rotate.aprs2.net" else host
         _activeHost.value = targetHost
         _state.value = AprsIsState.CONNECTING
@@ -94,6 +113,7 @@ class AprsIsClient {
                     error = e.message ?: "APRS-IS error"
                 }
                 val again = ifCurrent(gen) {
+                    retireWriter()
                     socket = null
                     _verified.value = false
                     _state.value = AprsIsState.CONNECTING
@@ -108,23 +128,36 @@ class AprsIsClient {
     private fun session(gen: Int, host: String, login: String, call:String, withPass:Boolean) {
         Socket().use { s ->
             if (!ifCurrent(gen) { socket = s }) return
-            s.connect(InetSocketAddress(host, 14580), 8000)
+            s.connect(InetSocketAddress(host,port), 8000)
             s.soTimeout = 60_000            // the server sends a comment line every 20 s
             val reader = BufferedReader(InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))
             s.getOutputStream().apply {
                 write(login.toByteArray(StandardCharsets.UTF_8))
                 flush()
             }
-            if (!ifCurrent(gen) {
-                    _lastError.value = null
-                    _state.value = AprsIsState.LOGGED
-                }
-            ) return
+            val deadline=System.nanoTime()+15_000_000_000L
+            s.soTimeout=15_000
+            var logged=false
             while (true) {
                 val line = reader.readLine() ?: return
-                if (line.startsWith("# logresp")) {
-                    if (!ifCurrent(gen) { _verified.value = withPass && line.startsWith("# logresp $call verified",ignoreCase=true) }) return
-                } else if (!line.startsWith("#") && line.isNotBlank()) {
+                if(!logged && System.nanoTime()>deadline)throw java.io.IOException("等待 APRS-IS 登录回执超时")
+                if (line.trimStart().startsWith("# logresp",ignoreCase=true)) {
+                    val result=loginResult(line,call)?:throw java.io.IOException("APRS-IS 登录回执不匹配")
+                    logged=true
+                    s.soTimeout=60_000
+                    if(!ifCurrent(gen){
+                        retireWriter()
+                        val verified=withPass && result
+                        _lastError.value=if(withPass && !result)"口令未通过验证，当前只接收" else null
+                        if(verified){
+                            val writer=Uplink(call,s)
+                            uplink=writer
+                            scope.launch{writeLoop(writer,gen)}
+                        }
+                        _state.value=AprsIsState.LOGGED
+                        _verified.value=verified
+                    })return
+                } else if (logged && !line.startsWith("#") && line.isNotBlank()) {
                     val pkt = Ax25Aprs.parseTnc2Line(line, AprsDirection.NET) ?: continue
                     if (!ifCurrent(gen) { _rxCount.value += 1 }) return
                     onPacketReceived?.invoke(pkt)
@@ -133,27 +166,44 @@ class AprsIsClient {
         }
     }
 
-    fun gateRfPacket(pkt: AprsPacket, gateCallsign: String) {
-        if (_state.value != AprsIsState.LOGGED || !_verified.value) return
-        val s = synchronized(lock) { socket } ?: return
-        if(gateCallsign!=loggedCall || pkt.source==loggedCall || pkt.direction!=AprsDirection.RX || !gateCallsign.matches(Regex("[A-Z0-9]{1,6}(-([0-9]|1[0-5]))?")))return
-        val line = buildGateLine(pkt, gateCallsign) ?: return
-        scope.launch {
-            try {
-                val out: OutputStream = s.getOutputStream()
-                synchronized(out) {
-                    out.write(line)
-                    out.flush()
+    private suspend fun writeLoop(writer:Uplink,gen:Int){
+        try{
+            val out:OutputStream=writer.connection.getOutputStream()
+            for(line in writer.lines){
+                if(uplink!==writer)return
+                out.write(line)
+                out.flush()
+                _gatedCount.update{it+1}
+            }
+        }catch(_:kotlinx.coroutines.CancellationException){return}
+        catch(_:Exception){
+            ifCurrent(gen){
+                if(uplink===writer){
+                    _lastError.value="APRS-IS 转发中断，正在重新连接"
+                    _verified.value=false
+                    retireWriter()
+                    runCatching{writer.connection.close()}
                 }
-                _gatedCount.value += 1
-            } catch (_: Exception) {
             }
         }
+    }
+
+    fun clearQueued(){
+        val writer=uplink?:return
+        while(writer.lines.tryReceive().isSuccess)Unit
+    }
+
+    fun gateRfPacket(pkt:AprsPacket,gateCallsign:String){
+        val writer=uplink?:return
+        if(gateCallsign!=writer.call || pkt.source==writer.call || pkt.direction!=AprsDirection.RX)return
+        val data=buildGateLine(pkt,gateCallsign)?:return
+        if(!writer.offer(pkt,data) && uplink===writer)_lastError.value="网络发送队列已满，跳过报文"
     }
 
     fun disconnect() {
         val old = synchronized(lock) {
             generation++
+            retireWriter()
             _state.value = AprsIsState.OFF
             _verified.value = false
             socket.also { socket = null }
@@ -168,6 +218,12 @@ class AprsIsClient {
     }
 
     companion object {
+        private val loginResponse=Regex("""#\s+logresp\s+(\S+)\s+(verified|unverified)(?:[,\s].*)?""",RegexOption.IGNORE_CASE)
+        internal fun loginResult(line:String,call:String):Boolean?{
+            val result=loginResponse.matchEntire(line.trim())?:return null
+            if(!result.groupValues[1].equals(call,true))return null
+            return result.groupValues[2].equals("verified",true)
+        }
         private fun blocked(path: String): Boolean {
             val u = path.uppercase(Locale.US)
             return listOf("TCPIP", "TCPXX", "NOGATE", "RFONLY").any { u.contains(it) }
@@ -208,7 +264,7 @@ class AprsIsClient {
             out.write(info.toByteArray(StandardCharsets.ISO_8859_1))
             out.write(0x0D)
             out.write(0x0A)
-            return out.toByteArray()
+            return out.toByteArray().takeIf{it.size<=512}
         }
     }
 }
