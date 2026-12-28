@@ -158,12 +158,8 @@ class SatelliteTracker(
      * Arm audio recording for the next pass, enabling SSTV for a satellite that uses it.
      */
     fun arm(pass: SatellitePass, sat: AmateurSatellite = pass.satellite) {
-        if (sat.orbitOnly || pass.losMs <= System.currentTimeMillis()) return
-        if (_capture.value == null) {
-            beforePrefs = getAudioPrefs()
-        }
+        if (sat.orbitOnly || pass.losMs <= System.currentTimeMillis() || _capture.value!=null) return
         _capture.value = Capture(sat, pass.aosMs, pass.losMs, pass.maxElevationDeg, CapturePhase.ARMED)
-        applyAudioPrefs(true, true, if (sat.isSstv) true else beforePrefs.third)
         tick()
     }
 
@@ -171,8 +167,8 @@ class SatelliteTracker(
         val c = _capture.value ?: return
         _capture.value = null
         setAudioSatellite(null, 0L)
-        applyAudioPrefs(beforePrefs.first, beforePrefs.second, beforePrefs.third)
         if (c.phase == CapturePhase.ACTIVE) {
+            applyAudioPrefs(beforePrefs.first, beforePrefs.second, beforePrefs.third)
             _tracking.value = false
             restore()
         }
@@ -199,12 +195,14 @@ class SatelliteTracker(
         if (c != null) {
             if (now >= c.endMs) {
                 disarm()
-            } else if (c.phase == CapturePhase.ARMED && now >= c.startMs && isConnected() &&
+            } else if (c.phase == CapturePhase.ARMED && now >= c.startMs && isConnected() && !isBusy() &&
                 getObserver() != null && SatelliteEngine.isCurrent(c.sat,now)) {
+                beforePrefs=getAudioPrefs()
                 _capture.value = c.copy(phase = CapturePhase.ACTIVE)
                 target = c.sat
                 setAudioSatellite(c.sat.shortName, (c.sat.downlinkMHz * 100_000.0).roundToLong())
                 _tracking.value = true
+                applyAudioPrefs(true,true,c.sat.isSstv || beforePrefs.third)
                 lastTuneRxHz = 0L
                 lastTuneAtMs = 0L
             }

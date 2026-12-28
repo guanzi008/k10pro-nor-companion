@@ -410,11 +410,6 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                             Text(stringResource(R.string.stock_restore_radio))
                         }
                     }
-                    OutlinedButton(
-                        onClick = { showShortwave = true; vm.readShortwave() },
-                        enabled = ready && !isBusy,
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("短波收音 · Si4732") }
                 }
             }
 
@@ -623,7 +618,7 @@ private fun VfoBandRow(
                     color = if (sMeter >= 7) K10Green else K10Blue
                 )
                 Text(
-                    text = if (rssiDbm != null) "S$sMeter · $rssiDbm dBm" else "S0 · -- dBm",
+                    text = if (rssiDbm != null) "S$sMeter · $rssiDbm dBm" else "— dBm",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
@@ -813,6 +808,19 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
         lastPicture = first
     }
     val scope = rememberCoroutineScope()
+    var pendingDelete by remember {mutableStateOf<String?>(null)}
+    pendingDelete?.let{target->
+        val allAudio=target=="录音"
+        val n=if(allAudio)recordings.size else pictures.size
+        AlertDialog(onDismissRequest={pendingDelete=null},
+            title={Text("清空"+target+"？")},
+            text={Text("将删除本机保存的 "+n+" 项"+target+"，删除后无法恢复。")},
+            dismissButton={TextButton(onClick={pendingDelete=null}){Text("取消")}},
+            confirmButton={TextButton(enabled=decodingPath==null && n>0,onClick={
+                pendingDelete=null
+                if(allAudio)vm.audio.deleteAllRecordings() else vm.audio.deleteAllPictures()
+            }){Text("确认清空",color=K10Red)}})
+    }
     var previewFile by rememberSaveable { mutableStateOf<File?>(null) }
     var exportFile by rememberSaveable { mutableStateOf<File?>(null) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
@@ -862,7 +870,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                 },
                 actions = {
                     if (!focusSstv && recordings.isNotEmpty()) {
-                        IconButton(onClick = { vm.audio.deleteAllRecordings() }) {
+                        IconButton(enabled=decodingPath==null,onClick = { pendingDelete="录音" }) {
                             Icon(Icons.Filled.Delete, contentDescription = "Delete All", tint = K10Red)
                         }
                     }
@@ -885,10 +893,13 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                             Text("实时接收", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                             Switch(checked = wanted && sstv, onCheckedChange = { on ->
                                 if (on) {
+                                    vm.sstvStartedStream=!wanted
                                     vm.audio.setSstv(true)
                                     if (!wanted) vm.toggleAudioStream(true)
                                 } else {
-                                    vm.toggleAudioStream(false)
+                                    vm.audio.setSstv(false)
+                                    if(vm.sstvStartedStream)vm.toggleAudioStream(false)
+                                    vm.sstvStartedStream=false
                                 }
                             })
                         }
@@ -975,7 +986,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { vm.audio.deleteAllPictures() }, modifier = Modifier.size(28.dp)) {
+                    IconButton(enabled=decodingPath==null,onClick = { pendingDelete="SSTV 图片" }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Filled.Delete, contentDescription = "Delete all SSTV", tint = K10Red, modifier = Modifier.size(18.dp))
                     }
                 }

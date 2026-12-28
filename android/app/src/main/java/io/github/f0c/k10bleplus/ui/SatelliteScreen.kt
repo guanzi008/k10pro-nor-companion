@@ -578,12 +578,12 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                     } else {
                         Button(
                             onClick = { vm.tracker.arm(pass, selectedSat) },
-                            enabled = liveReady && look != null && pass.losMs > nowMs,
+                            enabled = liveReady && look != null && capture==null && pass.losMs > nowMs,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Filled.FiberManualRecord, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.sat_watch_arm_btn))
+                            Text(if(capture!=null)"请先取消已有预约" else stringResource(R.string.sat_watch_arm_btn))
                         }
                     }
                 }
@@ -610,7 +610,7 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { vm.tracker.tune() },
-                            enabled = liveReady && look != null,
+                            enabled = liveReady && look != null && capture?.phase!=SatelliteTracker.CapturePhase.ACTIVE,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(stringResource(R.string.sat_tune_now), maxLines = 1)
@@ -620,7 +620,7 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                                 vm.tracker.disarm()
                                 vm.tracker.setTracking(false)
                             },
-                            enabled = liveReady && (tracking || capture != null || notice != null),
+                            enabled = capture!=null || tracking || (liveReady && notice!=null),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(stringResource(R.string.stock_restore_radio), maxLines = 1)
