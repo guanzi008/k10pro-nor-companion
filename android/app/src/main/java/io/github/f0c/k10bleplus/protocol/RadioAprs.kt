@@ -59,28 +59,86 @@ data class RadioAprs(val call:String,val destination:String,val path:String,val 
 
 /** Never pass Internet packets, wrapped traffic or historical records here. */
 class RadioRelay {
+    data class Packet(val key:String, val bytes:ByteArray, val ack:Boolean, val source:String)
+    data class Channel(val side:Int,val index:Int,val rx:Long,val offset:Long,val direction:K10OffsetDirection){
+        companion object {
+            fun from(status:Stock53.LiveStatus):Channel?{
+                if(status.control!=0 || status.audio)return null
+                val channel=status.sides.getOrNull(status.activeSide)?:return null
+                if(channel.isEmpty)return null
+                return Channel(status.activeSide,channel.index,channel.rxFreq10Hz,channel.txOffset10Hz,channel.offsetDir)
+            }
+        }
+    }
+    data class Pending(val packet:Packet, val expires:Long, var due:Long, val channel:Channel?, var retries:Int=0)
+    enum class Decision { QUEUED, DUPLICATE, FULL, INELIGIBLE }
+    private val pending=mutableListOf<Pending>()
     private val recent=mutableMapOf<String,Long>()
-    private var last=-10000L
-    fun response(config:RadioAprs,frame:ByteArray,now:Long):ByteArray? {
-        if(frame.size !in 16..126)return null
+    private var nextSend=0L
+    val size get()=pending.size
+    fun clear(){pending.clear()}
+
+    fun offer(config:RadioAprs, frame:ByteArray, now:Long, channel:Channel?=null):Decision {
+        val packet=prepare(config,frame)?:return Decision.INELIGIBLE
+        recent.entries.removeAll{now>=it.value}
+        if(packet.key in recent || pending.any{it.packet.key==packet.key})return Decision.DUPLICATE
+        // Leave one place for a local message ACK. The 2 s TX gap is
+        // enforced at dispatch, never by discarding a burst at reception.
+        if(size>=6 || (!packet.ack && size>=5))return Decision.FULL
+        pending+=Pending(packet,now+12000,now+650,channel)
+        return Decision.QUEUED
+    }
+    fun expire(now:Long):Int{
+        val previous=size
+        pending.removeAll{now>=it.expires}
+        return previous-size
+    }
+    fun next(now:Long):Pending? {
+        if(now<nextSend)return null
+        val ready=pending.filter{now>=it.due && now<it.expires}
+        return ready.firstOrNull{it.packet.ack}?:ready.firstOrNull()
+    }
+    fun owns(item:Pending)=pending.any{it===item}
+    fun discard(item:Pending){pending.removeAll{it===item}}
+    fun quarantine(item:Pending,now:Long){
+        discard(item)
+        recent[item.packet.key]=now+30000
+    }
+    fun accepted(item:Pending,now:Long){
+        quarantine(item,now)
+        nextSend=now+2000
+    }
+    // Only retry before TX submission or upon explicit refusal by the radio.
+    fun busy(item:Pending,now:Long):Boolean {
+        if(!owns(item))return false
+        if(item.retries>=2 || now+1200>=item.expires){discard(item);return false}
+        item.retries++
+        item.due=now+1200
+        nextSend=item.due
+        return true
+    }
+
+    private fun prepare(config:RadioAprs,frame:ByteArray):Packet? {
+        if(frame.size !in 17..126)return null
         val p=Ax25Aprs.decodeAX25(frame)?:return null
         val me=config.call
-        if(!RadioAprs.validCall(p.source)||p.source==me || frame[0].toInt()==0)return null
-        val hops=p.path.split(',').filter{it.isNotEmpty()}
-        val offset=16+7*hops.size
-        if(offset>=frame.size || frame[offset].toInt().toChar() in "}?")return null
-        val first=hops.indexOfFirst{!it.endsWith("*")}
-        if(!RadioAprs.validCall(p.destination) || hops.any{!RadioAprs.validCall(it.removeSuffix("*")) || RadioAprs.blocked(it) || it=="$me*"} || (first>=0 && hops.drop(first).any{it.endsWith('*')}))return null
+        if(!RadioAprs.validCall(p.source)||p.source==me)return null
+        // parseAprsInfo unwraps third-party payloads for the map. Use the
+        // original path and information here, including all binary Mic-E bytes.
         val info=p.rawInfo?:return null
-        val key=p.source+">"+p.destination+":"+info.toString(Charsets.ISO_8859_1)
-        recent.entries.removeAll{now-it.value>30000}
-        if(key in recent || now-last<2000)return null
-        val result=if(p.messageTo==me){
+        if(info.isEmpty() || info[0].toInt().toChar() in "}?")return null
+        val hops=p.rfPath.orEmpty().split(',').filter{it.isNotEmpty()}
+        val first=hops.indexOfFirst{!it.endsWith("*")}
+        if(!RadioAprs.validCall(p.destination) || hops.any{!RadioAprs.validCall(it.removeSuffix("*")) ||
+            RadioAprs.blocked(it) || it=="$me*"} || (first>=0 && hops.drop(first).any{it.endsWith('*')}))return null
+        val key=me+"|"+p.source+">"+p.destination+":"+info.toString(Charsets.ISO_8859_1)
+        val local=p.messageTo==me
+        val result=if(local){
             val id=p.messageId?.takeIf{it.matches(Regex("[a-zA-Z0-9]{1,5}"))}?:return null
             if(config.autoReply!=0 || p.messageText.orEmpty().matches(Regex("(?i)(ack|rej)[A-Za-z0-9]{1,5}")))return null
             config.message(p.source,"ack$id",null)
         }else{
-            if(first<0 || hops[first] !in setOf(me,"WIDE1-1"))return null
+            if(first<0 || hops[first] !in setOf(me,"WIDE1-1") || me in hops.drop(first+1))return null
             val address=Ax25Aprs.encodeAX25(me,path="",info="").copyOfRange(7,14)
             frame.copyOf().apply {
                 val start=14+7*first
@@ -88,8 +146,6 @@ class RadioRelay {
                 this[start+6]=((address[6].toInt() and 0x7e) or 0x80 or (frame[start+6].toInt() and 1)).toByte()
             }
         }
-        recent[key]=now
-        last=now
-        return result
+        return Packet(key,result,local,p.source)
     }
 }

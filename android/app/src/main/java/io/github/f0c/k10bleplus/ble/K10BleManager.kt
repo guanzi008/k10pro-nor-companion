@@ -1579,6 +1579,8 @@ class K10BleManager(private val context: Context) {
     }
 
 
+    class AprsBusy:IllegalStateException("手台当前无法发射，请检查信道、频率和电量")
+
     suspend fun sendAprsFrame(ax25: ByteArray, allowed: () -> Boolean) {
         checkAccess()
         check(!isUsb || enhanced) { "请更新工作台固件" }
@@ -1586,6 +1588,7 @@ class K10BleManager(private val context: Context) {
         val rep = sendCommand(K10Protocol.makeSendAprs(ax25), K10Protocol.REP_SEND_APRS, 9000L, allowed=allowed)
         check(rep.body.size==4){"手台回执长度异常，请勿重复发送"}
         val st=rep.body[0].toInt() and 255
+        if (st==1) throw AprsBusy()
         if (st != 0) throw IllegalStateException("手台忙或拒绝发射，检查信道、频率和电量（$st）")
         log("TX AX.25 frame (${ax25.size} B)")
     }
