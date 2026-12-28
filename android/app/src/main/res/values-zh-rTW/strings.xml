@@ -102,7 +102,6 @@
     <string name="ch_empty_list">尚未載入頻道，請從電台讀取或點擊右上角 + 新增。</string>
     <string name="ch_clear_slot">清空此頻道</string>
 
-    <string name="settings_app_section">連線與語言</string>
     <string name="settings_ble_row">藍牙連線</string>
     <string name="settings_language">App 語言</string>
     <string name="settings_radio_section">電台設定</string>
@@ -120,22 +119,11 @@
     <string name="settings_boot_line2">開機文字第 2 行</string>
     <string name="settings_tx_band">允許發射頻段 (F_LOCK)</string>
     <string name="settings_tx_band_note">這裡只顯示，要改請在電台的隱藏選單裡改。</string>
-    <string name="settings_firmware_section">電台韌體</string>
-    <string name="settings_firmware_guide">安裝或更新韌體</string>
     <string name="settings_calibration_section">出廠校準資料 (0x020000)</string>
     <string name="settings_calibration_note">刷機前請先備份出廠校準磁區。</string>
     <string name="settings_diagnostics">診斷</string>
     <string name="settings_logs_count">通訊日誌（%1$d 筆）</string>
 
-    <string name="fw_notice_title">中文 8.01.53 工作台韌體</string>
-    <string name="fw_notice_body">標準版和數字直輸版均可使用。藍牙即時控制需要配套 NOR 資源。</string>
-    <string name="fw_step_1">選擇適合按鍵配置的 8.01.53 工作台韌體。</string>
-    <string name="fw_step_2">開啟下方韌體專案，查看配套檔案及安裝方法。</string>
-    <string name="fw_step_3">用 USB 傳輸線連接電台與電腦。</string>
-    <string name="fw_step_4">關機後按住 PTT 開機，進入升級模式。</string>
-    <string name="fw_step_5">用 CPS 安裝所選主韌體。</string>
-    <string name="fw_step_6">正常開機進入主畫面。</string>
-    <string name="fw_step_7">透過 USB 安裝配套 NOR 資源，再於 App 連線。</string>
 
     <string name="share">分享</string>
     <string name="delete">刪除</string>
@@ -156,8 +144,5 @@
     <string name="sat_watch_armed">已待命：%1$s（%2$s 後）</string>
     <string name="sat_watch_recording">正在值守錄製：%1$s</string>
     <string name="sat_push_page">推送過境圖到電台</string>
-    <string name="usb_connect">USB 連接</string>
-    <string name="usb_switch">切換到 USB</string>
-    <string name="usb_hint">電台正常開機，使用 OTG 傳輸線連接手機。</string>
     <string name="usb_features">請更新工作台主韌體和配套資源，啟用 USB 即時控制。</string>
 </resources>

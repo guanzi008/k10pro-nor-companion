@@ -3,8 +3,6 @@ package io.github.f0c.k10bleplus.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
@@ -22,12 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
@@ -36,7 +31,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -61,24 +55,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import io.github.f0c.k10bleplus.R
-import io.github.f0c.k10bleplus.protocol.K10StockSettings
 import io.github.f0c.k10bleplus.store.RadioViewModel
 import io.github.f0c.k10bleplus.store.SettingsSource
-import io.github.f0c.k10bleplus.ui.theme.K10Blue
 import io.github.f0c.k10bleplus.ui.theme.K10Green
 import io.github.f0c.k10bleplus.ui.theme.K10Orange
 import io.github.f0c.k10bleplus.ui.theme.K10Red
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: RadioViewModel) {
-    var showFirmwareGuide by remember { mutableStateOf(false) }
-
-    if (showFirmwareGuide) {
-        FirmwareGuideScreen(onBack = { showFirmwareGuide = false })
-        return
-    }
-
+fun SettingsScreen(vm: RadioViewModel,navigate:(String)->Unit) {
+    val firmware by vm.ble.firmwareVersion.collectAsState()
+    val live by vm.liveReady.collectAsState()
+    val banner by vm.statusBanner.collectAsState()
+    val sending by vm.packetSending.collectAsState()
+    val listening by vm.audio.wanted.collectAsState()
+    val tracking by vm.tracker.tracking.collectAsState()
+    val shortwave by vm.shortwave.collectAsState()
     val context = LocalContext.current
     val bleState by vm.ble.state.collectAsState()
     val isBusy by vm.isBusy.collectAsState()
@@ -90,17 +82,28 @@ fun SettingsScreen(vm: RadioViewModel) {
     val calBackup by vm.calibrationBackup.collectAsState()
     val calSha by vm.calibrationSha256.collectAsState()
 
+    val editable=settingsSource==SettingsSource.RADIO && bleState.isConnected && !isBusy && !sending
+    val access=bleState.isConnected && firmware.isNotBlank() && !isBusy && !sending && !listening && !tracking && shortwave?.active!=true
+    var confirmRead by remember { mutableStateOf(false) }
+    var exportNote by remember { mutableStateOf("") }
+    if(confirmRead)androidx.compose.material3.AlertDialog(
+        onDismissRequest={confirmRead=false},title={Text("重新读取手台设置？")},
+        text={Text("将放弃本页尚未写入的修改。")},
+        confirmButton={Button(onClick={confirmRead=false;vm.readRadioSettings()}){Text("重新读取")}},
+        dismissButton={OutlinedButton(onClick={confirmRead=false}){Text("取消")}})
     var showLogs by remember { mutableStateOf(false) }
     var langMenu by remember { mutableStateOf(false) }
-    var squelchMenu by remember { mutableStateOf(false) }
 
     val calExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val data = calBackup ?: return@rememberLauncherForActivityResult
         if (uri != null) {
             try {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(data) }
-                vm.appendLog("Calibration exported")
-            } catch (_: Exception) {
+                checkNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(data) }
+                exportNote="校准备份已导出"
+                vm.appendLog(exportNote)
+            } catch (e: Exception) {
+                exportNote="无法导出备份，请重新选择保存位置"
+                vm.appendLog(exportNote)
             }
         }
     }
@@ -128,8 +131,24 @@ fun SettingsScreen(vm: RadioViewModel) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            Surface(shape=RoundedCornerShape(14.dp),tonalElevation=2.dp){
+                Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text("手台固件",fontWeight=FontWeight.SemiBold)
+                    Text(when{
+                        !bleState.isConnected->"未连接手台"
+                        firmware.isBlank()->"正在识别手台…"
+                        live->"$firmware · 工作台已就绪"
+                        else->"$firmware · 尚未收到工作台状态"
+                    },color=if(live)K10Green else Muted)
+                    Text("主固件在升级模式下安装。正常开机后，到槽位页连接有线 USB 核对图标和运行库。",style=MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        OutlinedButton({navigate("fw")},enabled=!isBusy && !sending,modifier=Modifier.weight(1f)){Text("进入固件页")}
+                        OutlinedButton({navigate("slots")},enabled=!isBusy && !sending,modifier=Modifier.weight(1f)){Text("检查资源")}
+                    }
+                }
+            }
             // 1. Connection & Language
-            SectionLabel(stringResource(R.string.settings_app_section))
+            SectionLabel("应用偏好")
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -158,6 +177,8 @@ fun SettingsScreen(vm: RadioViewModel) {
             SectionLabel(stringResource(R.string.settings_radio_section))
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if(banner!=null) Text(banner.orEmpty(),style=MaterialTheme.typography.bodySmall,color=Accent)
+                    if(bleState.isConnected && !access && !isBusy)Text("请等待手台就绪，先结束收音、短波或跟踪。",style=MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(stringResource(R.string.status))
                         Text(
@@ -172,9 +193,9 @@ fun SettingsScreen(vm: RadioViewModel) {
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
-                            onClick = { vm.readRadioSettings() },
+                            onClick = { if(settingsDirty)confirmRead=true else vm.readRadioSettings() },
                             contentPadding=androidx.compose.foundation.layout.PaddingValues(horizontal=4.dp),
-                            enabled = bleState.isConnected && !isBusy,
+                            enabled = access,
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Filled.Download, contentDescription = null)
@@ -184,7 +205,7 @@ fun SettingsScreen(vm: RadioViewModel) {
                         Button(
                             onClick = { vm.writeRadioSettings() },
                             contentPadding=androidx.compose.foundation.layout.PaddingValues(horizontal=4.dp),
-                            enabled = bleState.isConnected && !isBusy && settingsSource != SettingsSource.DEFAULTS,
+                            enabled = access && editable && settingsDirty && vm.validBootLines(settings),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Filled.Upload, contentDescription = null)
@@ -195,49 +216,40 @@ fun SettingsScreen(vm: RadioViewModel) {
                     if (isBusy) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
 
                     HorizontalDivider()
-
-                    ToggleRow(stringResource(R.string.settings_dual_watch), settings.dualWatch) { v ->
+                    if(settingsSource!=SettingsSource.RADIO){
+                        Text("先读取手台设置，再修改和写入。",style=MaterialTheme.typography.bodySmall,color=Muted)
+                    }else{
+                    ToggleRow(editable,stringResource(R.string.settings_dual_watch), settings.dualWatch) { v ->
                         vm.updateStockSettings { it.copy(dualWatch = v) }
                     }
-                    ToggleRow(stringResource(R.string.settings_key_beep), settings.keyBeep) { v ->
+                    ToggleRow(editable,stringResource(R.string.settings_key_beep), settings.keyBeep) { v ->
                         vm.updateStockSettings { it.copy(keyBeep = v) }
                     }
-                    ToggleRow(stringResource(R.string.settings_tail_elim), settings.tailEliminate) { v ->
+                    ToggleRow(editable,stringResource(R.string.settings_tail_elim), settings.tailEliminate) { v ->
                         vm.updateStockSettings { it.copy(tailEliminate = v) }
                     }
-                    ToggleRow("GNSS", settings.gpsEnable) { v ->
+                    ToggleRow(editable,"GNSS", settings.gpsEnable) { v ->
                         vm.updateStockSettings { it.copy(gpsEnable = v) }
                     }
 
                     OutlinedTextField(
+                        enabled=editable,
                         value = settings.bootMsgLine1,
-                        onValueChange = { v -> vm.updateStockSettings { it.copy(bootMsgLine1 = v.take(15)) } },
+                        onValueChange = { v -> vm.updateStockSettings { it.copy(bootMsgLine1 = v.take(16)) } },
                         label = { Text(stringResource(R.string.settings_boot_line1)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
+                        enabled=editable,
                         value = settings.bootMsgLine2,
-                        onValueChange = { v -> vm.updateStockSettings { it.copy(bootMsgLine2 = v.take(15)) } },
+                        onValueChange = { v -> vm.updateStockSettings { it.copy(bootMsgLine2 = v.take(16)) } },
                         label = { Text(stringResource(R.string.settings_boot_line2)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-
-                }
-            }
-
-            // 3. Firmware Guide
-            SectionLabel(stringResource(R.string.settings_firmware_section))
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth().clickable { showFirmwareGuide = true }
-            ) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.settings_firmware_guide), modifier = Modifier.weight(1f))
-                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if(!vm.validBootLines(settings))Text("每行限 16 字节，请使用 GB2312 中文或英文。",color=K10Red)
+                    }
                 }
             }
 
@@ -248,7 +260,7 @@ fun SettingsScreen(vm: RadioViewModel) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { vm.backupCalibrationSector() },
-                            enabled = bleState.isConnected && !isBusy,
+                            enabled = access,
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Filled.Shield, contentDescription = null)
@@ -263,6 +275,7 @@ fun SettingsScreen(vm: RadioViewModel) {
                             Text(stringResource(R.string.export))
                         }
                     }
+                    if(exportNote.isNotEmpty())Text(exportNote,style=MaterialTheme.typography.bodySmall)
                     if (calSha.isNotEmpty()) {
                         Text("SHA-256: ${calSha.take(16)}...", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = K10Green)
                     }
@@ -332,74 +345,9 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun ToggleRow(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun ToggleRow(enabled:Boolean,title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FirmwareGuideScreen(onBack: () -> Unit) {
-    val context = LocalContext.current
-    val flasherUrl = "https://github.com/guanzi008/k10pro-nor-firmware"
-    val steps = listOf(
-        stringResource(R.string.fw_step_1),
-        stringResource(R.string.fw_step_2),
-        stringResource(R.string.fw_step_3),
-        stringResource(R.string.fw_step_4),
-        stringResource(R.string.fw_step_5),
-        stringResource(R.string.fw_step_6),
-        stringResource(R.string.fw_step_7)
-    )
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.settings_firmware_guide)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(stringResource(R.string.fw_notice_title), fontWeight = FontWeight.Bold, color = K10Orange)
-                    Text(stringResource(R.string.fw_notice_body), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    steps.forEachIndexed { idx, text ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("${idx + 1}.", fontWeight = FontWeight.Bold, color = K10Blue)
-                            Text(text, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            }
-
-            Button(
-                onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(flasherUrl))) },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Filled.OpenInBrowser, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(flasherUrl)
-            }
-        }
+        Switch(enabled=enabled,checked = checked, onCheckedChange = onCheckedChange)
     }
 }

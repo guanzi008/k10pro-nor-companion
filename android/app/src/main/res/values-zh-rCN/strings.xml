@@ -106,7 +106,6 @@
     <string name="ch_empty_list">尚未加载频道，请从电台读取或点击右上角 + 添加。</string>
     <string name="ch_clear_slot">清空该频道</string>
 
-    <string name="settings_app_section">连接与语言</string>
     <string name="settings_ble_row">连接管理</string>
     <string name="settings_language">App 语言</string>
     <string name="settings_radio_section">电台设置</string>
@@ -124,22 +123,11 @@
     <string name="settings_boot_line2">开机文字第 2 行</string>
     <string name="settings_tx_band">允许发射频段 (F_LOCK)</string>
     <string name="settings_tx_band_note">这里只显示，要改请在电台的隐藏菜单里改。</string>
-    <string name="settings_firmware_section">电台固件</string>
-    <string name="settings_firmware_guide">安装或更新固件</string>
     <string name="settings_calibration_section">出厂校准数据 (0x020000)</string>
     <string name="settings_calibration_note">刷机前请先备份出厂校准扇区，常规刷机不会破坏该区域。</string>
     <string name="settings_diagnostics">诊断</string>
     <string name="settings_logs_count">通信日志（%1$d 条）</string>
 
-    <string name="fw_notice_title">中文 8.01.53 工作台固件</string>
-    <string name="fw_notice_body">标准版和数字直输版均可使用。蓝牙实时控制需要配套的 NOR 资源。</string>
-    <string name="fw_step_1">选择适合按键布局的 8.01.53 工作台固件。</string>
-    <string name="fw_step_2">打开下方固件项目，查看配套包和安装说明。</string>
-    <string name="fw_step_3">用 USB 数据线连接手台和电脑。</string>
-    <string name="fw_step_4">关机后按住 PTT 开机，进入升级模式。</string>
-    <string name="fw_step_5">用 CPS 安装所选主固件。</string>
-    <string name="fw_step_6">正常开机进入主屏。</string>
-    <string name="fw_step_7">通过 USB 安装对应 NOR 资源，再在 App 里连接。</string>
 
     <string name="share">分享</string>
     <string name="delete">删除</string>
@@ -160,8 +148,5 @@
     <string name="sat_watch_armed">已待命：%1$s（%2$s 后）</string>
     <string name="sat_watch_recording">正在值守录制：%1$s</string>
     <string name="sat_push_page">推送过境图到电台</string>
-    <string name="usb_connect">USB 连接</string>
-    <string name="usb_switch">切换到 USB</string>
-    <string name="usb_hint">手台正常开机，用 OTG 数据线连接手机。</string>
     <string name="usb_features">请更新工作台主固件和配套资源，启用 USB 实时控制。</string>
 </resources>

@@ -57,7 +57,8 @@ private fun Connections(vm:RadioViewModel,ui:InstallerUi,tab:String,compact:Bool
     val connected=installing || state.isConnected
     val connecting=state is BleConnectionState.Connecting && !installing
     val mode=if(installing || state.isUsb)"有线 USB" else "蓝牙"
-    val enabled=!ui.busy && !busy
+    val sending by vm.packetSending.collectAsState()
+    val enabled=!ui.busy && !busy && !sending
     LaunchedEffect(state,ui.linked) {
         if(installing || state.isUsb) usb=true
         else if(state.isConnected || connecting) usb=false
@@ -182,13 +183,15 @@ fun MainScreen(vm:RadioViewModel) {
     val radar=tab=="pass" && selectedPass!=null && shortScreen
     val mapFocus=tab=="map" && (shortScreen || mapTarget != 0 && config.screenHeightDp < 720)
     val installer=tab in installTabs
+    val transfer by vm.isBusy.collectAsState()
+    val sending by vm.packetSending.collectAsState()
     val link by vm.ble.state.collectAsState()
     LaunchedEffect(tab,ui.ready) {
         if(tab=="slots" && ui.ready && !ui.busy && ui.port==null && link.isUsb && link.isConnected)
             ui.connect(true)
     }
     fun go(next:String){
-        if(ui.busy)return
+        if(ui.busy || vm.isBusy.value || vm.packetSending.value)return
         vm.mirror.talk(false)
         if(next !in installTabs && installer){
             val handoff=ui.linked && ui.isWorkbench && ui.port?.shared!=true
@@ -218,7 +221,7 @@ fun MainScreen(vm:RadioViewModel) {
                     val active=tab==key
                     Box(Modifier.weight(1f).height(if(compact)35.dp else 44.dp)
                         .background(if(active)Color(0xff161e29) else Nav)
-                        .clickable(enabled=!ui.busy,role=Role.Tab){go(key)}
+                        .clickable(enabled=!ui.busy && !transfer && !sending,role=Role.Tab){go(key)}
                         .semantics{selected=active},contentAlignment=Alignment.Center){
                         Text(title,fontSize=if(config.screenWidthDp<360)12.sp else 14.sp,
                             color=if(active)Accent else Muted,maxLines=1)
@@ -242,7 +245,7 @@ fun MainScreen(vm:RadioViewModel) {
                     go("pass");selectedPass=pass
                 }
                 "pass"->SatelliteScreen(vm,selectedPass,{id->mapPass=selectedPass;go("map");mapTarget=id}){selectedPass=it}
-                "settings"->SettingsScreen(vm)
+                "settings"->SettingsScreen(vm,::go)
                 else->InstallerView(vm,ui,tab,Modifier.fillMaxSize(),::go)
             }
         }

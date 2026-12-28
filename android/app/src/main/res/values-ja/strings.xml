@@ -102,7 +102,6 @@
     <string name="ch_empty_list">チャンネルが読み込まれていません。</string>
     <string name="ch_clear_slot">このチャンネルを消去</string>
 
-    <string name="settings_app_section">接続と言語</string>
     <string name="settings_ble_row">Bluetooth 接続</string>
     <string name="settings_language">アプリ言語</string>
     <string name="settings_radio_section">無線機設定</string>
@@ -120,22 +119,11 @@
     <string name="settings_boot_line2">起動メッセージ 2 行目</string>
     <string name="settings_tx_band">送信帯域制限 (F_LOCK)</string>
     <string name="settings_tx_band_note">表示のみです。変更は無線機の隠しメニューで行ってください。</string>
-    <string name="settings_firmware_section">無線機ファームウェア</string>
-    <string name="settings_firmware_guide">ファームウェアの導入・更新</string>
     <string name="settings_calibration_section">工場校正データ (0x020000)</string>
     <string name="settings_calibration_note">書き換え前に必ずバックアップしてください。</string>
     <string name="settings_diagnostics">診断</string>
     <string name="settings_logs_count">通信ログ (%1$d 件)</string>
 
-    <string name="fw_notice_title">中国語 8.01.53 ワークベンチ</string>
-    <string name="fw_notice_body">対応する標準版または直接入力版と NOR リソースを使用します。</string>
-    <string name="fw_step_1">8.01.53 ワークベンチの機種に合うパッケージを選びます。</string>
-    <string name="fw_step_2">下のプロジェクトで手順を確認します。</string>
-    <string name="fw_step_3">無線機を USB で接続します。</string>
-    <string name="fw_step_4">PTT を押しながら電源を入れ、更新モードにします。</string>
-    <string name="fw_step_5">CPS でメインファームウェアを書き込みます。</string>
-    <string name="fw_step_6">通常どおりに起動します。</string>
-    <string name="fw_step_7">USB で対応する NOR リソースを入れ、アプリで接続します。</string>
 
     <string name="share">共有</string>
     <string name="delete">削除</string>

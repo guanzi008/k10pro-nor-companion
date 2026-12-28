@@ -102,7 +102,6 @@
     <string name="ch_empty_list">Aucun canal chargé.</string>
     <string name="ch_clear_slot">Effacer ce canal</string>
 
-    <string name="settings_app_section">Connexion et langue</string>
     <string name="settings_ble_row">Connexion Bluetooth</string>
     <string name="settings_language">Langue de l\'app</string>
     <string name="settings_radio_section">Réglages de la radio</string>
@@ -120,22 +119,11 @@
     <string name="settings_boot_line2">Message accueil ligne 2</string>
     <string name="settings_tx_band">Bande TX (F_LOCK)</string>
     <string name="settings_tx_band_note">Affichage seul : à modifier dans le menu caché de la radio.</string>
-    <string name="settings_firmware_section">Firmware radio</string>
-    <string name="settings_firmware_guide">Installer ou mettre à jour</string>
     <string name="settings_calibration_section">Calibration usine (0x020000)</string>
     <string name="settings_calibration_note">Sauvegardez avant tout flashage.</string>
     <string name="settings_diagnostics">Diagnostics</string>
     <string name="settings_logs_count">Journaux (%1$d)</string>
 
-    <string name="fw_notice_title">Micrologiciel Workbench chinois 8.01.53</string>
-    <string name="fw_notice_body">Utilisez la version standard ou à saisie directe et les ressources NOR correspondantes.</string>
-    <string name="fw_step_1">Choisissez le paquet Workbench 8.01.53 adapté au clavier.</string>
-    <string name="fw_step_2">Ouvrez le projet ci-dessous pour les instructions.</string>
-    <string name="fw_step_3">Reliez la radio par USB.</string>
-    <string name="fw_step_4">Radio éteinte, maintenez PTT et allumez-la en mode mise à jour.</string>
-    <string name="fw_step_5">Installez le micrologiciel principal avec CPS.</string>
-    <string name="fw_step_6">Démarrez la radio normalement.</string>
-    <string name="fw_step_7">Installez les ressources NOR par USB, puis reconnectez la radio dans l’application.</string>
 
     <string name="share">Partager</string>
     <string name="delete">Supprimer</string>

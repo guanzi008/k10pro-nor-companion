@@ -106,7 +106,6 @@
     <string name="ch_empty_list">No channels loaded yet. Read from radio or tap + to add.</string>
     <string name="ch_clear_slot">Clear Channel Slot</string>
 
-    <string name="settings_app_section">Connection &amp; Language</string>
     <string name="settings_ble_row">Bluetooth Connection</string>
     <string name="settings_language">App Language</string>
     <string name="settings_radio_section">Radio Settings</string>
@@ -124,22 +123,11 @@
     <string name="settings_boot_line2">Boot Text Line 2</string>
     <string name="settings_tx_band">TX Band Limit (F_LOCK)</string>
     <string name="settings_tx_band_note">Shown only: to change it, use the hidden menu on the radio.</string>
-    <string name="settings_firmware_section">Radio Firmware</string>
-    <string name="settings_firmware_guide">Install or Update Firmware</string>
     <string name="settings_calibration_section">Factory Calibration (0x020000)</string>
     <string name="settings_calibration_note">Back up before flashing. Calibration data is preserved across firmware updates.</string>
     <string name="settings_diagnostics">Diagnostics</string>
     <string name="settings_logs_count">Communication Logs (%1$d)</string>
 
-    <string name="fw_notice_title">Chinese 8.01.53 Workbench Firmware</string>
-    <string name="fw_notice_body">Use the standard or direct-entry build and matching NOR resources. The live radio and audio controls use Bluetooth.</string>
-    <string name="fw_step_1">Choose the 8.01.53 workbench package for your keypad.</string>
-    <string name="fw_step_2">Open the firmware project link for the matching package and instructions.</string>
-    <string name="fw_step_3">Connect the radio to your computer by USB.</string>
-    <string name="fw_step_4">With the radio off, hold PTT and turn it on for firmware update mode.</string>
-    <string name="fw_step_5">Install the chosen main firmware with CPS.</string>
-    <string name="fw_step_6">Start the radio normally.</string>
-    <string name="fw_step_7">Install the matching NOR resources over USB, then reconnect in the app.</string>
 
     <string name="share">Share</string>
     <string name="delete">Delete</string>
@@ -160,8 +148,5 @@
     <string name="sat_watch_armed">Armed: %1$s (%2$s)</string>
     <string name="sat_watch_recording">Recording: %1$s</string>
     <string name="sat_push_page">Send to Radio Screen</string>
-    <string name="usb_connect">Connect via USB</string>
-    <string name="usb_switch">Switch to USB</string>
-    <string name="usb_hint">Power on normally and connect an OTG data cable.</string>
     <string name="usb_features">Update the workbench firmware and resources to enable full USB control.</string>
 </resources>

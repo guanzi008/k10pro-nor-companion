@@ -84,6 +84,12 @@ fun ChannelsScreen(vm: RadioViewModel) {
     val banner by vm.statusBanner.collectAsState()
     val channels by vm.channels.collectAsState()
     val scanLimit by vm.channelScanLimit.collectAsState()
+    val dirty by vm.pendingChannels.collectAsState()
+    var confirmRead by remember{mutableStateOf(false)}
+    if(confirmRead)AlertDialog(onDismissRequest={confirmRead=false},title={Text("重新读取信道？")},
+        text={Text("当前有 "+dirty+" 个信道未写入，重新读取将放弃这些修改。")},
+        confirmButton={TextButton(onClick={confirmRead=false;vm.readChannels()}){Text("重新读取")}},
+        dismissButton={TextButton(onClick={confirmRead=false}){Text("取消")}})
 
     var searchText by remember { mutableStateOf("") }
     var showEmpty by remember { mutableStateOf(false) }
@@ -92,11 +98,13 @@ fun ChannelsScreen(vm: RadioViewModel) {
     val csvExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) {
             try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
+                checkNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
                     out.write(vm.exportChannelsCsv().toByteArray())
                 }
-                vm.appendLog("Exported channels CSV")
+                vm.appendLog("信道 CSV 已导出")
+                android.widget.Toast.makeText(context,"信道已导出",android.widget.Toast.LENGTH_SHORT).show()
             } catch (_: Exception) {
+                android.widget.Toast.makeText(context,"导出失败，请重新选择保存位置",android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -158,7 +166,7 @@ fun ChannelsScreen(vm: RadioViewModel) {
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     OutlinedButton(
-                                        onClick = { vm.readChannels() },
+                                        onClick = { if(dirty>0)confirmRead=true else vm.readChannels() },
                                         contentPadding = PaddingValues(horizontal=5.dp),
                                         enabled = bleState.isConnected && !isBusy,
                                         modifier = Modifier.weight(1f)
@@ -170,7 +178,7 @@ fun ChannelsScreen(vm: RadioViewModel) {
                                     Button(
                                         onClick = { vm.writeAllChannels() },
                                         contentPadding = PaddingValues(horizontal=5.dp),
-                                        enabled = bleState.isConnected && !isBusy && channels.isNotEmpty(),
+                                        enabled = bleState.isConnected && !isBusy && dirty>0,
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(Icons.Filled.Upload, contentDescription = null)
@@ -183,7 +191,7 @@ fun ChannelsScreen(vm: RadioViewModel) {
                                     listOf(64, 128, 256, K10MemoryMap.MAX_CHANNELS).forEach { limit ->
                                         FilterChip(
                                             selected = scanLimit == limit,
-                                            onClick = { vm.setChannelScanLimit(limit) },
+                                            enabled=!isBusy, onClick = { vm.setChannelScanLimit(limit) },
                                             label = { Text("$limit") }
                                         )
                                     }
@@ -204,7 +212,8 @@ fun ChannelsScreen(vm: RadioViewModel) {
                             }
                         }
 
-                        if(displayed.any{!it.isEmpty})ChannelBands(displayed){editingChannel=it}
+                        if(dirty>0)Text("有 "+dirty+" 个信道待写入",color=K10Orange,style=MaterialTheme.typography.bodySmall)
+                        if(displayed.any{!it.isEmpty})ChannelBands(displayed){if(!isBusy)editingChannel=it}
                         Text(
                             stringResource(R.string.ch_list_header, displayed.size),
                             style = MaterialTheme.typography.labelLarge,
@@ -227,7 +236,7 @@ fun ChannelsScreen(vm: RadioViewModel) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { editingChannel = ch }
+                                .clickable(enabled=!isBusy) { editingChannel = ch }
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
