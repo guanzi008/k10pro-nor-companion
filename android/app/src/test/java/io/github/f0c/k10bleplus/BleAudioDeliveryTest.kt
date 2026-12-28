@@ -12,6 +12,10 @@ class BleAudioDeliveryTest {
         val long = K10Protocol.packFrame(K10Protocol.IND_ADPCM, ByteArray(229))
         for (next in listOf(
             K10Protocol.packFrame(Stock53.CMD_STATUS+1,ByteArray(96)),
+            K10Protocol.packFrame(Stock53.CMD_FREQUENCIES+1,ByteArray(8)),
+            K10Protocol.packFrame(Stock53.CMD_PANEL+1,ByteArray(20).apply { this[1]=8;this[3]=2 }),
+            K10Protocol.packFrame(Stock53.CMD_PANEL+1,ByteArray(132).apply { this[3]=1 }),
+            K10Protocol.packFrame(Stock53.CMD_PANEL+1,ByteArray(36).apply { this[3]=3 }),
             K10Protocol.packFrame(K10Protocol.REP_AUDIO,ByteArray(12)),
             K10Protocol.packFrame(K10Protocol.IND_ADPCM,ByteArray(165))
         )) {
@@ -27,6 +31,24 @@ class BleAudioDeliveryTest {
         invalid[238] = -1
         assertTrue(K10Protocol.StreamParser(bleAudio = true).append(invalid).isEmpty())
         assertEquals(1,K10Protocol.StreamParser().append(invalid).size) // stock USB placeholder
+    }
+
+    @Test fun retireOnlyPartialControlReplies() {
+        val off = K10Protocol.packFrame(K10Protocol.REP_AUDIO,ByteArray(12))
+        for ((id,n) in listOf(Stock53.CMD_STATUS+1 to 96, Stock53.CMD_PANEL+1 to 132)) {
+            val full = K10Protocol.packFrame(id,ByteArray(n))
+            for (end in 1 until full.size) {
+                val parser = K10Protocol.StreamParser(bleAudio=true)
+                assertTrue(parser.append(full.copyOf(end)).isEmpty())
+                parser.expireReply(id)
+                assertEquals(K10Protocol.REP_AUDIO,parser.append(off).single().cmd)
+            }
+        }
+        val parser = K10Protocol.StreamParser(bleAudio=true)
+        val audio = K10Protocol.packFrame(K10Protocol.IND_ADPCM,ByteArray(229))
+        parser.append(audio.copyOf(18))
+        parser.expireReply(Stock53.CMD_PANEL+1)
+        assertEquals(K10Protocol.IND_ADPCM,parser.append(audio.copyOfRange(18,audio.size)).single().cmd)
     }
 
     @Test fun quietCarrierAndCounterWrap() {

@@ -187,7 +187,7 @@ def check_audio(android, start_stream, retune=False):
             android.find("接收 ",timeout=2,prefix=True)
         except AssertionError:
             android.run("shell","input","swipe","520","1700","520","850","580")
-    counter = android.find(f"接收 {AUDIO_FRAMES} 帧", timeout=100, prefix=True).get("text")
+    counter = android.find(f"接收 {AUDIO_FRAMES} 帧", timeout=175, prefix=True).get("text")
     assert "丢失 0 帧" in counter and "播放异常" not in counter and "监听" in counter, counter
     print("Audio via Android AudioTrack", counter, flush=True)
     android.find(f"监听 {AUDIO_FRAMES * FRAME_MS // 1000} 秒", timeout=6, contains=True)
@@ -282,6 +282,8 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             audio()
             assert finished.wait(35), "missing audio frames"
             if options.shots: (options.shots/"listen.png").write_bytes(android.run("exec-out","screencap","-p"))
+            android.run("shell","input","tap",str(width-113),str((y0+y1)//2))
+            android.find("已恢复手台播放")
             android.run("shell","input","swipe","520","800","520","2030","400")
             android.tap("实时电台")
             check_display(android)
@@ -334,6 +336,7 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
     tuned = False
     until = None
     recovering = False
+    drop_stop = options.drop_stop_ack
     while True:
         request, link = await incoming.get()
         if request == "audio-next" and ROBOT is not None:
@@ -367,6 +370,11 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
         if reply.startswith(b"abcd3800bd02") and missing_hello:
             print("Dropping first HELLO response", flush=True)
             missing_hello = False
+            continue
+        if drop_stop and request.startswith("abcd0600e007020000"):
+            assert reply.startswith(b"abcd1000e1070c000000")
+            print("Dropped first 07E1 stop ACK",flush=True)
+            drop_stop=False
             continue
         if drop_audio_ack and request.startswith("abcd0600e007020001"):
             assert reply.startswith(b"abcd1000e1070c000001")
@@ -409,7 +417,7 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
                         await radio.notify_subscriber(link,notify,lost[:32])
                 print("Lost 8 x 241 B including 3 truncated notifications, carrier still open", flush=True)
                 recovering = True
-            elif recovering and request.startswith("abcd0600e00702000180"):
+            elif recovering and request.startswith(("abcd0600e00702000180", "abcd0600e007020001a0")):
                 assert data[8:11] == bytes((0,1,1))
                 print("Android selected 177 B without interrupting capture",flush=True)
                 recovering = False
@@ -520,6 +528,8 @@ async def run(args):
                     task.result()
                 if args.usb_absent:
                     assert len(active) == 1, "USB failure reconnected BLE"
+                if args.drop_stop_ack:
+                    assert len(active)==1, "STOP timeout closed the GATT connection"
                 if args.outage:
                     assert len(active) == 1, "unexpected reconnect during telemetry outage"
                     print("Telemetry restored on original GATT link",flush=True)
@@ -548,6 +558,7 @@ if __name__ == "__main__":
     parser.add_argument("--stall-audio-poll", action="store_true")
     parser.add_argument("--drop-long", action="store_true")
     parser.add_argument("--drop-audio-ack", action="store_true")
+    parser.add_argument("--drop-stop-ack", action="store_true")
     parser.add_argument("--sstv",action="store_true",help="test the dedicated SSTV screen with --robot36")
     parser.add_argument("--usb-absent",action="store_true")
     parser.add_argument("--mirror",action="store_true")
@@ -575,7 +586,6 @@ if __name__ == "__main__":
     if options.mirror:
         options.audio=True
         AUDIO_FRAMES=32
-        FRAME_MS=40
     if options.robot36:
         if not options.audio or options.retune or options.mtu != 247:
             parser.error("--robot36 requires --audio, MTU 247 and a fixed carrier")

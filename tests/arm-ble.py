@@ -226,6 +226,8 @@ def link_state(connected):
 
 
 if "--serial" not in sys.argv:
+    board.run(0x0801b214,registers=((UC_ARM_REG_R0,115200),),max_instructions=300000)
+    assert drain()==bytes(1) and board.u32(BLE_DMA)==200
     link_state(False)
     link_state(True)
 
