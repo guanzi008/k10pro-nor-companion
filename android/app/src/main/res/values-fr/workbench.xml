@@ -49,8 +49,5 @@
     <string name="stock_restore_radio">Rétablir la radio</string>
     <string name="stock_wav_import">Décoder WAV</string>
     <string name="stock_wav_invalid">Choisissez un WAV PCM mono 16 bits de 8 à 48 kHz, 10 Mo maximum.</string>
-    <string name="usb_connect">Connexion USB</string>
-    <string name="usb_switch">Passer en USB</string>
-    <string name="usb_hint">Allumez normalement la radio et branchez un câble de données OTG.</string>
     <string name="usb_features">Actualisez le micrologiciel et les ressources de l’atelier pour activer toutes les commandes USB.</string>
 </resources>

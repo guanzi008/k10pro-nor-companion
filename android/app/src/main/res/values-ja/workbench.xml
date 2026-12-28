@@ -49,8 +49,5 @@
     <string name="stock_restore_radio">無線機の設定を復元</string>
     <string name="stock_wav_import">WAVをデコード</string>
     <string name="stock_wav_invalid">8～48 kHz、16ビット、モノラルのPCM WAVを選択してください。上限は10 MBです。</string>
-    <string name="usb_connect">USBで接続</string>
-    <string name="usb_switch">USBに切り替え</string>
-    <string name="usb_hint">通常どおり電源を入れ、OTGデータケーブルを接続してください。</string>
     <string name="usb_features">USBで全機能を使用するには、ワークベンチのファームウェアとリソースを更新してください。</string>
 </resources>
