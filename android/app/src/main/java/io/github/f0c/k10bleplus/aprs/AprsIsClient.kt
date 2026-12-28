@@ -60,6 +60,7 @@ class AprsIsClient {
     }
 
     /** Connects, and connects again 10 s after a lost link until [disconnect]. */
+    @Volatile private var loggedCall=""
     fun connect(
         host: String,
         callsign: String,
@@ -69,10 +70,13 @@ class AprsIsClient {
         loginPasscode: String = ""
     ) {
         require(callsign.matches(Regex("[A-Z0-9]{1,6}(-[0-9]{1,2})?"))) { "APRS-IS 呼号格式不符" }
+        require(host=="auto" || host.matches(Regex("[a-zA-Z0-9.-]{1,253}"))){"请输入 APRS-IS 服务器域名"}
+        require(radiusKm in 1..500 && lat in -90.0..90.0 && lon in -180.0..180.0)
         val pass = loginPasscode.ifBlank { "-1" }
         require(pass == "-1" || pass.matches(Regex("[0-9]{1,5}"))) { "APRS-IS 登录口令格式不符" }
         disconnect()
         val gen = synchronized(lock) { generation }
+        loggedCall=callsign
         val targetHost = if (host == "auto") "rotate.aprs2.net" else host
         _activeHost.value = targetHost
         _state.value = AprsIsState.CONNECTING
@@ -85,7 +89,7 @@ class AprsIsClient {
             while (isActive) {
                 var error = "Connection closed by the server"
                 try {
-                    session(gen, targetHost, login)
+                    session(gen, targetHost, login, callsign, pass!="-1")
                 } catch (e: Exception) {
                     error = e.message ?: "APRS-IS error"
                 }
@@ -101,7 +105,7 @@ class AprsIsClient {
         }
     }
 
-    private fun session(gen: Int, host: String, login: String) {
+    private fun session(gen: Int, host: String, login: String, call:String, withPass:Boolean) {
         Socket().use { s ->
             if (!ifCurrent(gen) { socket = s }) return
             s.connect(InetSocketAddress(host, 14580), 8000)
@@ -119,7 +123,7 @@ class AprsIsClient {
             while (true) {
                 val line = reader.readLine() ?: return
                 if (line.startsWith("# logresp")) {
-                    if (!ifCurrent(gen) { _verified.value = line.contains(" verified") }) return
+                    if (!ifCurrent(gen) { _verified.value = withPass && line.startsWith("# logresp $call verified",ignoreCase=true) }) return
                 } else if (!line.startsWith("#") && line.isNotBlank()) {
                     val pkt = Ax25Aprs.parseTnc2Line(line, AprsDirection.NET) ?: continue
                     if (!ifCurrent(gen) { _rxCount.value += 1 }) return
@@ -132,6 +136,7 @@ class AprsIsClient {
     fun gateRfPacket(pkt: AprsPacket, gateCallsign: String) {
         if (_state.value != AprsIsState.LOGGED || !_verified.value) return
         val s = synchronized(lock) { socket } ?: return
+        if(gateCallsign!=loggedCall || pkt.source==loggedCall || pkt.direction!=AprsDirection.RX || !gateCallsign.matches(Regex("[A-Z0-9]{1,6}(-([0-9]|1[0-5]))?")))return
         val line = buildGateLine(pkt, gateCallsign) ?: return
         scope.launch {
             try {
@@ -178,7 +183,7 @@ class AprsIsClient {
             var dst = pkt.destination
             var path = pkt.path
             var info = pkt.rawInfo?.toString(StandardCharsets.ISO_8859_1) ?: return null
-            if (blocked(pkt.rfPath ?: path) || info.startsWith("?")) return null
+            if (blocked(pkt.rfPath ?: path) || info.startsWith("?") || !gateCallsign.matches(Regex("[A-Z0-9]{1,6}(-([0-9]|1[0-5]))?"))) return null
 
             if (info.startsWith("}")) {
                 val body = info.substring(1)
@@ -194,7 +199,8 @@ class AprsIsClient {
             }
             val cut = info.indexOfFirst { it == '\r' || it == '\n' || it == '\u0000' }
             if (cut >= 0) info = info.substring(0, cut)
-            if (src.isEmpty() || dst.isEmpty() || info.isEmpty()) return null
+            if (src.isEmpty() || dst.isEmpty() || info.isEmpty() || info[0] in "}?" ||
+                (src+dst+path).any { it.isISOControl() || it==':' || it=='>' })return null
 
             val header = if (path.isEmpty()) "$src>$dst" else "$src>$dst,$path"
             val out = ByteArrayOutputStream()

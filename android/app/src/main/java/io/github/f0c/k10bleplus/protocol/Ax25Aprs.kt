@@ -148,7 +148,7 @@ object Ax25Aprs {
         val digis = path.split(",")
             .map { it.trim().uppercase(Locale.US) }
             .filter { it.isNotEmpty() }
-            .take(4)
+            .take(8)
         val out = ByteArrayOutputStream()
         out.write(encodeAddress(destination, isLast = false))
         out.write(encodeAddress(source, isLast = digis.isEmpty()))

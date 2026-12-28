@@ -343,7 +343,11 @@ object Stock53 {
 
     fun shortwave(body: ByteArray): ShortwaveState {
         require(body.size == 16) { "短波回复长度不符" }
-        check(body.u8(0) <= 1) { commandError(body.u8(0)) }
+        check(body.u8(0)<=1){when(body.u8(0)){
+            2 -> "频段或参数无效。边带模式请使用短波频段"
+            3 -> "手台忙，请退出菜单、扫描或机身收音，待接收结束后重试"
+            else -> commandError(body.u8(0))
+        }}
         return ShortwaveState(body.u8(14) == 1, body.u8(1) == 1, body.u8(2), body.readU32LE(4),
             body.readS16LE(8), body.u8(3), body.u8(10), body.u8(11), body.u8(12), body.u8(13))
     }

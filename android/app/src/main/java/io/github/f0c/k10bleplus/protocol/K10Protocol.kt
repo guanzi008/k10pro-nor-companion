@@ -301,12 +301,14 @@ object K10Protocol {
     fun makeReadBattery(): ByteArray = packFrame(CMD_READ_BATTERY, ByteArray(4))
 
     fun makeSendAprs(ax25Frame: ByteArray): ByteArray {
-        val trimmed = if (ax25Frame.size > 128) ax25Frame.copyOfRange(0, 128) else ax25Frame
-        val body = ByteArrayOutputStream(4 + trimmed.size)
-        body.writeU16LE(trimmed.size)
-        body.writeU16LE(0)
-        body.write(trimmed)
-        return packFrame(CMD_SEND_APRS, body.toByteArray())
+        require(ax25Frame.size in 16..126)
+        val body=ByteArray(132)
+        body[0]=(ax25Frame.size+2).toByte()
+        ax25Frame.copyInto(body,4)
+        val fcs=crc16_8408(ax25Frame)
+        body[4+ax25Frame.size]=fcs.toByte()
+        body[5+ax25Frame.size]=(fcs ushr 8).toByte()
+        return packFrame(CMD_SEND_APRS,body)
     }
 
     fun makeReboot(): ByteArray = packFrame(CMD_REBOOT)
