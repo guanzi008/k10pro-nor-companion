@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 package io.github.f0c.k10bleplus
 
+import io.github.f0c.k10bleplus.ble.InstallerPort
+import io.github.f0c.k10bleplus.protocol.RadioAprs
 import io.github.f0c.k10bleplus.ble.CdcPort
 import io.github.f0c.k10bleplus.ble.GattWriteFailure
 import io.github.f0c.k10bleplus.ble.UsbRadio
@@ -145,16 +147,38 @@ class RadioTransportTest {
                         val info = request(K10Protocol.packFrame(0x4b80, byteArrayOf(-1,0,1,0)))
                         assertEquals(16, info.size)
                         assertEquals(15, info[5].toInt())
+                        val slots=InstallerPort(1,null,false){request(it)}
+                        for(index in 0 until 16){
+                            val tag=byteArrayOf(0,index.toByte(),(index+2).toByte(),0)
+                            UsbCps.chunks(K10Protocol.packFrame(0x4b80,tag)).forEach {slots.write(it)}
+                            val reply=UsbCps.Parser().append(slots.read()).single()
+                            assertEquals(0x4b81,reply.cmd)
+                            assertArrayEquals(tag,reply.body.copyOfRange(0,4))
+                            assertEquals(0,reply.body[4].toInt())
+                        }
+                        slots.stopped=true
+                        val cfg=RadioAprs.read(request(K10Protocol.makeReadFlash(0x1e000,104,session)).copyOfRange(8,112))
+                        val tx=K10Protocol.makeSendAprs(cfg.message("N1ABC","测试","15"))
+                        port.inject("settle")
+                        assertEquals(0,request(tx)[0].toInt())
+                        port.inject("tx-check "+tx.copyOfRange(12,12+tx.readU16LE(8)).joinToString(""){"%02x".format(it)})
+                        println("$variant: 16 shared slots and stock APRS transmit input OK")
                         suspend fun mirror(seq: Int, page: Int, key: Int = Mirror.READ, flags: Int = 0): ByteArray {
                             val reply = request(Mirror.request(session, seq, page, key, flags))
                             return Mirror.reply(reply, seq, page, key, flags)
                         }
-                        val table = mirror(1,8,flags=Mirror.PROBE)
+                        var table = mirror(1,8,flags=Mirror.PROBE)
                         assertEquals(2,table[3].toInt())
                         val lcd = ByteArray(1024)
                         for (page in 0..7) {
                             val bytes = mirror(2+page,page).copyOfRange(4,132)
-                            assertTrue(Mirror.merge(lcd,page,bytes,table.readU16LE(4+page*2)))
+                            if(!Mirror.merge(lcd,page,bytes,table.readU16LE(4+page*2))){
+                                // The stock screen changes after a CPS read. Just as in
+                                // the viewer, reread the digest before accepting pixels.
+                                table=mirror(61+page*2,8)
+                                val fresh=mirror(62+page*2,page).copyOfRange(4,132)
+                                assertTrue("LCD page $page",Mirror.merge(lcd,page,fresh,table.readU16LE(4+page*2)))
+                            }
                         }
                         assertTrue(lcd.take(128).any { it.toInt()!=0 })
                         // A failed OUT may already have reached the transceiver.

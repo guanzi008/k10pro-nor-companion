@@ -214,7 +214,12 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
     android.run("shell", "am", "start", "-W", "-n", ACTIVITY)
     try:
         android.tap("实时电台")
-        android.tap("BLE")
+        try:
+            android.find("管理",timeout=52); android.tap("管理")
+        except AssertionError:
+            android.tap("连接")
+        time.sleep(0.7)
+        if options.shots: (options.shots/"after-manage.png").write_bytes(android.run("exec-out","screencap","-p"))
         # Scan for this variant if the app has not already reconnected to it.
         identity = f"8.01.53 · ATT MTU {mtu} · {mtu - 3} B"
         try:
@@ -246,21 +251,79 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             android.find("A一二三四五六七B",contains=True)
             print("Live A/B 16-byte GB2312 names OK",flush=True)
         print("Battery 7.60 V", flush=True)
+        if options.tnc:
+            android.tap("地图")
+            android.tap("TNC")
+            android.find("N0TEST-7",contains=True)
+            def toggleAt(label):
+                node=android.find(label)
+                y0,y1=map(int,re.findall(r"\d+",node.get("bounds"))[1::2])
+                tree=ElementTree.fromstring(android.run("exec-out","cat",UI_DUMP))
+                def location(n):
+                    x,y,r,b=map(int,re.findall(r"\d+",n.get("bounds")))
+                    return (x+r)//2,(y+b)//2
+                x,y=min((location(n) for n in tree.iter("node") if n.get("checkable")=="true"),
+                    key=lambda xy:abs(xy[1]-(y0+y1)//2))
+                assert abs(y-(y0+y1)//2)<92
+                android.run("shell","input","tap",str(x),str(y))
+            toggleAt("K10 Pro 全功能")
+            android.tap("确认开启")
+            android.find("全功能已开启",contains=True)
+            toggleAt("后台接收与转发")
+            time.sleep(1)
+            services=android.run("shell","dumpsys","activity","services",PACKAGE).decode()
+            assert "AprsBackground" in services and "isForeground=true" in services
+            if options.shots:(options.shots/"tnc.png").write_bytes(android.run("exec-out","screencap","-p"))
+            android.run("shell","input","keyevent","KEYCODE_HOME")
+            time.sleep(2)
+            android.run("shell","am","start","-W","-n",ACTIVITY)
+            android.find("已连接 · 蓝牙")
+            android.tap("TNC")
+            toggleAt("后台接收与转发")
+            if options.persist:
+                # A fresh process must re-identify the same radio before restore.
+                android.run("shell","am","force-stop",PACKAGE)
+                time.sleep(1)
+                android.run("shell","am","start","-W","-n",ACTIVITY)
+                android.tap("地图")
+                android.tap("TNC")
+                android.find("全功能已恢复",timeout=58,contains=True)
+                print("Re-read matching radio and restored confirmed APRS features",flush=True)
+            toggleAt("K10 Pro 全功能")
+            android.tap("Messages")
+            android.find("发送短信")
+            if options.shots:(options.shots/"sms.png").write_bytes(android.run("exec-out","screencap","-p"))
+            print("TNC config, full mode, foreground service, Home and SMS form OK",flush=True)
+            return
+        if options.shortwave:
+            android.tap("短波")
+            android.find("已就绪",contains=True)
+            android.tap("调谐")
+            android.find("7.100000 MHz",contains=True)
+            android.tap("14.270 USB")
+            android.tap("调谐")
+            android.find("14.270000 MHz",contains=True)
+            android.tap("退出")
+            check_display(android)
+            print("Si4732: status, AM, USB, close, A/B readback OK",flush=True)
+            return
         if options.sstv:
             check_sstv(android, audio)
             return
         if options.usb_absent:
             android.tap("槽位")
-            android.find("连接手台", contains=True)
-            android.tap("连接")
+            android.find("应用与资源", contains=True)
+            android.tap("有线 USB")
+            android.tap("切换")
             time.sleep(1)
             if options.shots:
                 options.shots.mkdir(exist_ok=True, parents=True)
                 (options.shots/"usb-absent.png").write_bytes(android.run("exec-out","screencap","-p"))
             android.find("未找到", timeout=5, contains=True)
             android.find("已连接 · 蓝牙", timeout=4)
-            android.tap("关闭")
             print("No USB radio: installer retained BLE connection", flush=True)
+            if not options.mirror:
+                return
         if options.mirror:
             android.tap("镜像")
             android.find("帧/秒",contains=True)
@@ -273,14 +336,19 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             node = android.find("手机收听")
             y0,y1 = map(int,re.findall(r"\d+",node.get("bounds"))[1::2])
             width = int(android.run("shell","wm","size").decode().splitlines()[-1].split(": ")[1].split("x")[0])
-            mic = android.find("手机麦克风")
-            y = list(map(int,re.findall(r"\d+",mic.get("bounds"))[1::2]))
-            android.run("shell","input","tap",str(width-113),str(sum(y)//2))
-            android.find("请连接专用音频适配线",prefix=True)
+            assert "手机麦克风" not in android.run("exec-out","cat",UI_DUMP).decode()
             android.run("shell","input","tap",str(width-113),str((y0+y1)//2))
             android.find("手机收听 · 手台静音")
             audio()
             assert finished.wait(35), "missing audio frames"
+            if options.mirror_reconnect:
+                audio()
+                # The label can change twice during a UIAutomator dump.
+                time.sleep(4)
+                android.find("手机收听 · 手台静音",timeout=42)
+                print("Mirror resumed on the same radio",flush=True)
+            node=android.find("手机收听")
+            y0,y1=map(int,re.findall(r"\d+",node.get("bounds"))[1::2])
             if options.shots: (options.shots/"listen.png").write_bytes(android.run("exec-out","screencap","-p"))
             android.run("shell","input","tap",str(width-113),str((y0+y1)//2))
             android.find("已恢复手台播放")
@@ -314,7 +382,10 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         print(f"{variant}: Chinese channel received, edit saved and read back", flush=True)
         android.tap("镜像")
         android.tap("实时电台")
-        android.tap("BLE")
+        try:
+            android.find("管理",timeout=52); android.tap("管理")
+        except AssertionError:
+            android.tap("连接")
         android.tap("Disconnect")
         android.find("Not Connected")
         android.tap("Reconnect")
@@ -470,6 +541,9 @@ async def run(args):
             resumed = asyncio.Event()
 
             def start_stream():
+                if args.mirror_reconnect and finished.is_set():
+                    asyncio.run_coroutine_threadsafe(active[-1].disconnect(),loop).result(timeout=7)
+                    return
                 if args.stall_audio_poll:
                     asyncio.run_coroutine_threadsafe(resumed.wait(), loop).result(timeout=24)
                 loop.call_soon_threadsafe(incoming.put_nowait, ("audio-open",active[-1]))
@@ -526,6 +600,8 @@ async def run(args):
                 done, _ = await asyncio.wait((bridge, test), return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     task.result()
+                if args.mirror_reconnect:
+                    assert len(active)==2
                 if args.usb_absent:
                     assert len(active) == 1, "USB failure reconnected BLE"
                 if args.drop_stop_ack:
@@ -561,6 +637,10 @@ if __name__ == "__main__":
     parser.add_argument("--drop-stop-ack", action="store_true")
     parser.add_argument("--sstv",action="store_true",help="test the dedicated SSTV screen with --robot36")
     parser.add_argument("--usb-absent",action="store_true")
+    parser.add_argument("--persist",action="store_true")
+    parser.add_argument("--tnc",action="store_true")
+    parser.add_argument("--shortwave",action="store_true")
+    parser.add_argument("--mirror-reconnect",action="store_true")
     parser.add_argument("--mirror",action="store_true")
     parser.add_argument("--shots",type=Path)
     parser.add_argument("--preinstalled", action="store_true")

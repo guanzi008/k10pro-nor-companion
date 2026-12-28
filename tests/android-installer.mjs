@@ -123,7 +123,7 @@ try{
     console.log(kind,blocks,'verified upgrade blocks');
   }
   await tab('slots');
-  await page.click('#connect');
+  await page.evaluate(()=>window.slotConnection(!document.querySelector('.slot-list button')));
   await page.waitForSelector('.slot-list button',{timeout:90000});
   assert.equal(await page.locator('.slot-list button').count(),16);
   assert(linked);
@@ -146,7 +146,7 @@ try{
   await page.click('#buttons .danger');
   await page.waitForFunction(()=>document.getElementById('status').textContent.includes('已删除'));
   assert.equal(await page.locator('.slot-list .filled').count(),0);
-  await page.click('#connect');
+  await page.evaluate(()=>window.slotConnection(!document.querySelector('.slot-list button')));
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('已断开'));
   assert.equal(opened,0);
   assert.deepEqual(errors,[]);
