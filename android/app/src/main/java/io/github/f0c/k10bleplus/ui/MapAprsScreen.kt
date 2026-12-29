@@ -320,7 +320,7 @@ private fun AprsMapBody(vm: RadioViewModel,target:Int,focusPass:SatellitePass?,c
                 }
             }
 
-            Text(if(domestic)"© 高德地图" else "© OpenStreetMap contributors",Modifier.background(Color(0xda101721),RoundedCornerShape(4.dp)).padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Ink)
+            Text(if(domestic)"© 高德地图" else "© OpenStreetMap contributors",Modifier.background(Panel.copy(alpha=0.94f),RoundedCornerShape(4.dp)).padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Ink)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FloatingActionButton(
                     onClick = {

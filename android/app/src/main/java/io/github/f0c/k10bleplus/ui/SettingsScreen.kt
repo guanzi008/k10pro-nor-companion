@@ -57,6 +57,10 @@ import androidx.core.os.LocaleListCompat
 import io.github.f0c.k10bleplus.R
 import io.github.f0c.k10bleplus.store.RadioViewModel
 import io.github.f0c.k10bleplus.store.SettingsSource
+import io.github.f0c.k10bleplus.store.ThemeMode
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
 import io.github.f0c.k10bleplus.ui.theme.K10Green
 import io.github.f0c.k10bleplus.ui.theme.K10Orange
 import io.github.f0c.k10bleplus.ui.theme.K10Red
@@ -65,6 +69,7 @@ import io.github.f0c.k10bleplus.ui.theme.K10Red
 @Composable
 fun SettingsScreen(vm: RadioViewModel,navigate:(String)->Unit) {
     val firmware by vm.ble.firmwareVersion.collectAsState()
+    val appearance by vm.theme.collectAsState()
     val live by vm.liveReady.collectAsState()
     val banner by vm.statusBanner.collectAsState()
     val sending by vm.packetSending.collectAsState()
@@ -147,10 +152,26 @@ fun SettingsScreen(vm: RadioViewModel,navigate:(String)->Unit) {
                     }
                 }
             }
-            // 1. Connection & Language
-            SectionLabel("应用偏好")
+            SectionLabel(stringResource(R.string.app_preferences))
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(stringResource(R.string.appearance),fontWeight=FontWeight.Medium)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()){
+                        ThemeMode.entries.forEachIndexed { i,mode ->
+                            SegmentedButton(
+                                selected=mode==appearance,onClick={vm.setTheme(mode)},
+                                shape=SegmentedButtonDefaults.itemShape(index=i,count=ThemeMode.entries.size),
+                                icon={}
+                            ){
+                                Text(stringResource(when(mode){
+                                    ThemeMode.SYSTEM->R.string.appearance_system
+                                    ThemeMode.LIGHT->R.string.appearance_light
+                                    ThemeMode.DARK->R.string.appearance_dark
+                                }),style=MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    HorizontalDivider()
                     Row(
                         Modifier.fillMaxWidth().clickable { langMenu = true }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically

@@ -145,4 +145,9 @@
     <string name="sat_watch_recording">正在值守錄製：%1$s</string>
     <string name="sat_push_page">推送過境圖到電台</string>
     <string name="usb_features">請更新工作台主韌體和配套資源，啟用 USB 即時控制。</string>
+    <string name="app_preferences">應用程式偏好</string>
+    <string name="appearance">主題</string>
+    <string name="appearance_system">跟隨系統</string>
+    <string name="appearance_light">淺色</string>
+    <string name="appearance_dark">深色</string>
 </resources>

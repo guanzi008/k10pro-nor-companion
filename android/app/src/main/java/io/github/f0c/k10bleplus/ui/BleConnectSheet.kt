@@ -134,7 +134,7 @@ fun BleConnectSheet(vm: RadioViewModel, onDismiss: () -> Unit) {
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = ButtonDefaults.buttonColors(containerColor = K10Green)
                                 ) {
-                                    Text(stringResource(R.string.ble_done_return), color = Color.White)
+                                    Text(stringResource(R.string.ble_done_return), color = if(DarkUi)Color(0xff092419) else Color.White)
                                 }
                                 OutlinedButton(
                                     onClick = { vm.syncTimeAndLocationToRadio() },

@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.f0c.k10bleplus.BuildConfig
@@ -239,9 +241,17 @@ internal fun InstallerView(vm:RadioViewModel,ui:InstallerUi,tab:String,modifier:
             ui.busy=false
         }
     }
+    val dark=DarkUi
+    val background=MaterialTheme.colorScheme.background.toArgb()
+    val mode=if(dark)"dark" else "light"
+    val currentMode by rememberUpdatedState(mode)
+    // Update the existing document without reloading the installer or USB bridge.
+    fun applyMode(view:WebView){
+        view.evaluateJavascript("document.documentElement.dataset.theme='$currentMode'",null)
+    }
     AndroidView(modifier=modifier,factory={context->
         WebView(context).apply {
-            setBackgroundColor(0xff0e1116.toInt())
+            setBackgroundColor(background)
             settings.apply {
                 javaScriptEnabled=true
                 domStorageEnabled=true
@@ -251,6 +261,7 @@ internal fun InstallerView(vm:RadioViewModel,ui:InstallerUi,tab:String,modifier:
                 cacheMode=WebSettings.LOAD_NO_CACHE
             }
             webViewClient=object:WebViewClient(){
+                override fun onPageFinished(view:WebView,url:String){ applyMode(view) }
                 override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest)=assetResponse(activity,r)
                 override fun shouldOverrideUrlLoading(v:WebView,r:WebResourceRequest)=true
             }
@@ -268,7 +279,13 @@ internal fun InstallerView(vm:RadioViewModel,ui:InstallerUi,tab:String,modifier:
             }
             attachInstaller(bridge)
             ui.view=this
-            loadUrl(ORIGIN+"index.html?edition=workbench&tab="+tab)
+            loadUrl(ORIGIN+"index.html?edition=workbench&tab="+tab+"&theme="+mode)
+        }
+    },update={ view->
+        view.setBackgroundColor(background)
+        if(view.tag!=mode){
+            view.tag=mode
+            applyMode(view)
         }
     })
     LaunchedEffect(tab,ui.ready) {

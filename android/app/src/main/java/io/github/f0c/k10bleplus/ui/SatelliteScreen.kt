@@ -271,18 +271,18 @@ fun SatelliteScreen(vm: RadioViewModel, selectedPass: SatellitePass?, map:(Int)-
                 LazyColumn(Modifier.fillMaxSize(),state=listState) {
                     item {
                         Surface(modifier=Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp)
-                            .clickable { select(visible.first()) }, shape=RoundedCornerShape(16.dp),color=Color(0xff0c2841)) {
+                            .clickable { select(visible.first()) }, shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.secondaryContainer) {
                             Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically,
                                 horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                                Icon(Icons.Filled.Explore,null,Modifier.size(30.dp),tint=Color(0xff61e0ff))
+                                Icon(Icons.Filled.Explore,null,Modifier.size(30.dp),tint=Accent)
                                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                                     val next=visible.first()
                                     val rise=nowMs<next.aosMs
                                     val seconds=((if(rise) next.aosMs else next.losMs)-nowMs)/1000
                                     Text(next.satellite.shortName+" · "+stringResource(
                                         if(rise) R.string.point_until_rise else R.string.point_until_set,formatCountdown(seconds)),
-                                        color=Color.White,fontWeight=FontWeight.Bold)
-                                    Text(stringResource(R.string.point_tips),color=Color(0xffb5cae1),style=MaterialTheme.typography.bodySmall)
+                                        color=MaterialTheme.colorScheme.onSecondaryContainer,fontWeight=FontWeight.Bold)
+                                    Text(stringResource(R.string.point_tips),color=MaterialTheme.colorScheme.onSecondaryContainer,style=MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }

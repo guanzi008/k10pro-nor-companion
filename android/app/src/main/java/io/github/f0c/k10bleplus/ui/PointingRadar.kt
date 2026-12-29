@@ -35,11 +35,11 @@ import io.github.f0c.k10bleplus.sat.*
 import java.util.Locale
 import kotlin.math.*
 
-private val Night = Color(0xff091c31)
-private val Guide = Color(0xff61e0ff)
-private val Target = Color(0xffffc65b)
-private val Locked = Color(0xff64e9aa)
-private val Mist = Color(0xffb5cae1)
+private val Night:Color @Composable get() = if(DarkUi)Color(0xff091c31) else Color(0xffeaf3ff)
+private val Guide:Color @Composable get() = if(DarkUi)Color(0xff61e0ff) else Color(0xff006284)
+private val Target:Color @Composable get() = if(DarkUi)Color(0xffffc65b) else Color(0xff914100)
+private val Locked:Color @Composable get() = if(DarkUi)Color(0xff64e9aa) else Color(0xff006539)
+private val Mist:Color @Composable get() = if(DarkUi)Color(0xffb5cae1) else Color(0xff385577)
 
 @Composable
 private fun rememberDirection(site: Observer, mount: Mount): PhoneDirection {
@@ -137,7 +137,7 @@ internal fun PointingRadar(pass: SatellitePass, look: SatelliteLookAngle, observ
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(name, Modifier.weight(1f), color=tint, fontSize=12.sp, lineHeight=16.sp)
-                                Text(value, color=Color.White, fontFamily=FontFamily.Monospace,
+                                Text(value, color=Ink, fontFamily=FontFamily.Monospace,
                                     fontSize=15.sp, fontWeight=FontWeight.Bold)
                             }
                         }
@@ -155,7 +155,7 @@ internal fun PointingRadar(pass: SatellitePass, look: SatelliteLookAngle, observ
                 horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.CenterVertically) {
                 Icon(Icons.Filled.GpsFixed,null,Modifier.size(19.dp),tint=accent)
                 Text(help,Modifier.weight(1f),color=accent,fontSize=16.sp,fontWeight=FontWeight.Bold)
-                delta?.let { Text(label(R.string.point_error,it.error),color=Color.White,fontSize=13.sp) }
+                delta?.let { Text(label(R.string.point_error,it.error),color=Ink,fontSize=13.sp) }
             }
         }
         if (direction.health == CompassHealth.CALIBRATE)
@@ -169,7 +169,7 @@ internal fun PointingRadar(pass: SatellitePass, look: SatelliteLookAngle, observ
             }
         }
     }
-    Surface(shape=RoundedCornerShape(22.dp), color=Night, contentColor=Color.White) {
+    Surface(shape=RoundedCornerShape(22.dp), color=Night, contentColor=Ink) {
         if (wide) {
             Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(14.dp,Alignment.CenterHorizontally)) {
@@ -201,7 +201,7 @@ private fun angles(point: SkyPoint) = String.format(Locale.US,"%03d° / %d°",
 private fun AngleReadout(name: String,value: String,tint: Color,modifier: Modifier) {
     Column(modifier,horizontalAlignment=Alignment.CenterHorizontally) {
         Text(name, color=tint,fontSize=12.sp,fontWeight=FontWeight.Medium)
-        Text(value,color=Color.White,fontFamily=FontFamily.Monospace,fontWeight=FontWeight.Bold,fontSize=18.sp)
+        Text(value,color=Ink,fontFamily=FontFamily.Monospace,fontWeight=FontWeight.Bold,fontSize=18.sp)
     }
 }
 
@@ -210,6 +210,15 @@ private fun RadarPlot(track: List<SkyPoint>,phone: SkyPoint?,goal: SkyPoint?,hea
                       aligned: Boolean,description: String) {
     val compass = label(R.string.point_cardinals).split(" ")
     val ink = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign=Paint.Align.CENTER } }
+    val dark=DarkUi
+    val mist=Mist
+    val guide=Guide
+    val target=Target
+    val night=Night
+    val locked=Locked
+    val north=if(dark)Color(0xffff8d82) else Color(0xffaa2028)
+    val trackColor=if(dark)Color(0xff91afff) else Color(0xff1c56af)
+    val pointer=Ink
     Canvas(Modifier.widthIn(max=318.dp).fillMaxWidth().aspectRatio(1f)
         .semantics { contentDescription = description }) {
         val origin=center
@@ -225,47 +234,47 @@ private fun RadarPlot(track: List<SkyPoint>,phone: SkyPoint?,goal: SkyPoint?,hea
             ink.color=color.toArgb()
             drawContext.canvas.nativeCanvas.drawText(text,pos.x,pos.y-(ink.ascent()+ink.descent())*0.5f,ink)
         }
-        val grid=Color(0xff355069)
-        drawCircle(Brush.radialGradient(listOf(Color(0xff193c56),Color(0xff0d263e)),origin,radius),radius,origin)
+        val grid=if(dark)Color(0xff355069) else Color(0xffb1c9de)
+        drawCircle(Brush.radialGradient(if(dark) listOf(Color(0xff193c56),Color(0xff0d263e)) else listOf(Color.White,Color(0xffdcecff)),origin,radius),radius,origin)
         for (k in 0..11) drawLine(grid.copy(alpha=0.55f),origin,at(k*30.0,1f),0.7.dp.toPx())
-        for (i in 1..3) drawCircle(if (i==3) Mist.copy(alpha=0.55f) else grid,
+        for (i in 1..3) drawCircle(if (i==3) mist.copy(alpha=0.55f) else grid,
             radius*i/3,origin,style=Stroke(1.dp.toPx()))
-        for (k in 0 until 72) drawLine(if (k%6==0) Mist else grid, at(k*5.0,1f),
+        for (k in 0 until 72) drawLine(if (k%6==0) mist else grid, at(k*5.0,1f),
             at(k*5.0,if(k%6==0) 0.94f else 0.973f),1.dp.toPx())
         for (i in 0..3) {
             val az = i*90.0
             val nearSight = phone != null && abs(turnAngle(phone.azDeg,az)) < 10
             textAt(at(az,1+(if(nearSight) 19.dp else 13.dp).toPx()/radius),compass[i],
-                if(i==0) Color(0xffff8d82) else Mist,12f,true)
+                if(i==0) north else mist,12f,true)
         }
         for (i in 1..2) {
             val pos=at(heading+55,i/3f)
             val crowded = listOfNotNull(phone,goal).any { (project(it)-pos).getDistance()<25.dp.toPx() }
-            if (!crowded) textAt(pos,(90-i*30).toString()+"°",Mist.copy(alpha=0.87f),10f)
+            if (!crowded) textAt(pos,(90-i*30).toString()+"°",mist.copy(alpha=0.87f),10f)
         }
-        drawLine(Mist,origin-Offset(4.dp.toPx(),0f),origin+Offset(4.dp.toPx(),0f),1.dp.toPx())
-        drawLine(Mist,origin-Offset(0f,4.dp.toPx()),origin+Offset(0f,4.dp.toPx()),1.dp.toPx())
+        drawLine(mist,origin-Offset(4.dp.toPx(),0f),origin+Offset(4.dp.toPx(),0f),1.dp.toPx())
+        drawLine(mist,origin-Offset(0f,4.dp.toPx()),origin+Offset(0f,4.dp.toPx()),1.dp.toPx())
         if (track.size>1) {
             val points=track.map(::project)
             val path=Path().apply {
                 moveTo(points.first().x,points.first().y)
                 points.drop(1).forEach { lineTo(it.x,it.y) }
             }
-            drawPath(path,Color(0xff91afff),style=Stroke(width=2.dp.toPx(),cap=StrokeCap.Round))
-            drawCircle(Locked,3.8.dp.toPx(),points.first())
-            drawCircle(Color(0xffff8d82),3.8.dp.toPx(),points.last())
+            drawPath(path,trackColor,style=Stroke(width=2.dp.toPx(),cap=StrokeCap.Round))
+            drawCircle(locked,3.8.dp.toPx(),points.first())
+            drawCircle(north,3.8.dp.toPx(),points.last())
             val k=points.size*2/3
             val d=points[k]-points[k-1]
             if (d.getDistance()>0.001f) {
                 val unit=d/d.getDistance()
                 val wing=Offset(-unit.y,unit.x)*4.dp.toPx()
                 val back=points[k]-unit*7.dp.toPx()
-                for (w in listOf(wing,-wing)) drawLine(Color.White,back+w,points[k],1.7.dp.toPx(),StrokeCap.Round)
+                for (w in listOf(wing,-wing)) drawLine(pointer,back+w,points[k],1.7.dp.toPx(),StrokeCap.Round)
             }
         }
         if (phone != null) {
             val p=project(phone)
-            val tint=if(aligned) Locked else Guide
+            val tint=if(aligned) locked else guide
             val edge=at(phone.azDeg,1f)
             drawLine(tint.copy(alpha=0.4f),origin,edge,1.4.dp.toPx())
             drawLine(tint,at(phone.azDeg,0.92f),edge,3.dp.toPx(),StrokeCap.Round)
@@ -277,9 +286,9 @@ private fun RadarPlot(track: List<SkyPoint>,phone: SkyPoint?,goal: SkyPoint?,hea
         }
         if (goal != null) {
             val p=project(goal)
-            drawCircle(Target.copy(alpha=0.3f),9.dp.toPx(),p)
-            drawCircle(Night,6.dp.toPx(),p)
-            drawCircle(Target,4.7.dp.toPx(),p)
+            drawCircle(target.copy(alpha=0.3f),9.dp.toPx(),p)
+            drawCircle(night,6.dp.toPx(),p)
+            drawCircle(target,4.7.dp.toPx(),p)
         }
     }
 }

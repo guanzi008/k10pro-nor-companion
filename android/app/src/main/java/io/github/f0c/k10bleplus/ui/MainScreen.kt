@@ -24,12 +24,13 @@ import io.github.f0c.k10bleplus.sat.SatellitePass
 import io.github.f0c.k10bleplus.sat.SatelliteTracker
 import io.github.f0c.k10bleplus.store.RadioViewModel
 
-internal val Ink=Color(0xffdfe6ef)
-internal val Muted=Color(0xff9aa7b8)
-internal val Accent=Color(0xff71b6ff)
-internal val Outline=Color(0xff2c3846)
-internal val Panel=Color(0xff171d26)
-private val Nav=Color(0xff12171f)
+internal val Ink:Color @Composable get() = MaterialTheme.colorScheme.onSurface
+internal val Muted:Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+internal val Accent:Color @Composable get() = MaterialTheme.colorScheme.primary
+internal val Outline:Color @Composable get() = MaterialTheme.colorScheme.outlineVariant
+internal val Panel:Color @Composable get() = MaterialTheme.colorScheme.surface
+internal val DarkUi:Boolean @Composable get() = io.github.f0c.k10bleplus.ui.theme.LocalDark.current
+private val Nav:Color @Composable get() = if(DarkUi)Color(0xff12171f) else Panel
 private val mainTabs=listOf("slots" to "槽位","channels" to "信道","mirror" to "镜像","map" to "地图",
     "pass" to "过境","fw" to "固件","settings" to "设置","updates" to "更新")
 private val installTabs=setOf("slots","fw","updates")
@@ -38,11 +39,11 @@ private val installTabs=setOf("slots","fw","updates")
 internal fun CompactButton(label:String,enabled:Boolean=true,primary:Boolean=false,action:()->Unit){
     val shape=RoundedCornerShape(8.dp)
     Box(Modifier.defaultMinSize(minHeight=36.dp).clip(shape)
-        .background(if(primary && enabled)Color(0xff1f6fd0) else Color(0xff212a36))
+        .background(if(primary && enabled)Color(0xff1f6fd0) else MaterialTheme.colorScheme.surfaceVariant)
         .border(1.dp,if(primary && enabled)Color(0xff2a83ea) else Outline,shape)
         .clickable(enabled=enabled,role=Role.Button,onClick=action).padding(horizontal=10.dp,vertical=6.dp),
         contentAlignment=Alignment.Center){
-        Text(label,fontSize=13.sp,color=if(enabled)Ink else Muted,maxLines=1)
+        Text(label,fontSize=13.sp,color=if(primary && enabled)Color.White else if(enabled)Ink else Muted,maxLines=1)
     }
 }
 
@@ -72,8 +73,8 @@ private fun Connections(vm:RadioViewModel,ui:InstallerUi,tab:String,compact:Bool
     val indicator: @Composable ()->Unit={
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Box(Modifier.size(9.dp).background(when{
-                connected->Color(0xff3ddc84)
-                connecting->Color(0xffffb020)
+                connected->MaterialTheme.colorScheme.secondary
+                connecting->MaterialTheme.colorScheme.tertiary
                 else->Color(0xff536273)
             },RoundedCornerShape(50)))
             Text(when{
@@ -88,15 +89,15 @@ private fun Connections(vm:RadioViewModel,ui:InstallerUi,tab:String,compact:Bool
     }
     val controls: @Composable ()->Unit={
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
-            Row(Modifier.clip(RoundedCornerShape(9.dp)).background(Color(0xff1a222c))
+            Row(Modifier.clip(RoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
                 .border(1.dp,Outline,RoundedCornerShape(9.dp)).padding(3.dp)){
                 listOf("蓝牙","有线 USB").forEachIndexed { i,text->
                     val on=usb==(i==1)
-                    Box(Modifier.clip(RoundedCornerShape(7.dp)).background(if(on)Outline else Color.Transparent)
+                    Box(Modifier.clip(RoundedCornerShape(7.dp)).background(if(on)MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                         .clickable(enabled=enabled && (!connecting || !state.isUsb),role=Role.RadioButton){
                             usb=i==1
                         }.semantics {selected=on}.padding(horizontal=9.dp,vertical=6.dp)) {
-                        Text(text,fontSize=12.sp,lineHeight=18.sp,color=if(on)Ink else Muted,maxLines=1)
+                        Text(text,fontSize=12.sp,lineHeight=18.sp,color=if(on)MaterialTheme.colorScheme.onSecondaryContainer else Muted,maxLines=1)
                     }
                 }
             }
@@ -141,7 +142,7 @@ private fun Connections(vm:RadioViewModel,ui:InstallerUi,tab:String,compact:Bool
             controls()
         }
         if(state is BleConnectionState.Error && !installing)
-            Text((state as BleConnectionState.Error).message,color=Color(0xffffb0ad),fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text((state as BleConnectionState.Error).message,color=MaterialTheme.colorScheme.error,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
     }
 }
 
@@ -212,7 +213,7 @@ fun MainScreen(vm:RadioViewModel) {
             else->go("mirror")
         }
     }
-    Column(Modifier.fillMaxSize().background(Color(0xff0e1116)).safeDrawingPadding().imePadding()){
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()){
         if(!radar){
             Connections(vm,ui,tab,compact)
             HorizontalDivider(color=Outline)
@@ -220,7 +221,7 @@ fun MainScreen(vm:RadioViewModel) {
                 mainTabs.forEach { (key,title)->
                     val active=tab==key
                     Box(Modifier.weight(1f).height(if(compact)35.dp else 44.dp)
-                        .background(if(active)Color(0xff161e29) else Nav)
+                        .background(if(active)MaterialTheme.colorScheme.surfaceVariant else Nav)
                         .clickable(enabled=!ui.busy && !transfer && !sending,role=Role.Tab){go(key)}
                         .semantics{selected=active},contentAlignment=Alignment.Center){
                         Text(title,fontSize=if(config.screenWidthDp<360)12.sp else 14.sp,

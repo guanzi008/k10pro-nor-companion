@@ -251,6 +251,43 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             android.find("A一二三四五六七B",contains=True)
             print("Live A/B 16-byte GB2312 names OK",flush=True)
         print("Battery 7.60 V", flush=True)
+        if options.theme:
+            def capture(name):
+                time.sleep(.5)
+                if options.shots:
+                    (options.shots/(name+".png")).write_bytes(android.run("exec-out","screencap","-p"))
+            android.tap("设置")
+            android.find("Light")
+            for mode in ("Light","Dark"):
+                android.tap(mode)
+                android.find("8.01.53 · 工作台已就绪")
+                capture("settings-"+mode)
+                android.tap("镜像")
+                android.find("RSSI 157",contains=True)
+                capture("mirror-"+mode)
+                android.tap("槽位")
+                android.find("应用目录",contains=True,timeout=30)
+                android.find("已连接 · 蓝牙")
+                capture("slots-"+mode)
+                android.tap("固件")
+                android.find("安装主固件",contains=True,timeout=35)
+                capture("firmware-"+mode)
+                android.tap("设置")
+            android.run("shell","am","force-stop",PACKAGE)
+            android.run("shell","am","start","-W","-n",ACTIVITY)
+            android.tap("设置")
+            android.find("Light")
+            capture("restarted")
+            android.tap("System")
+            try:
+                for value in ("yes","no"):
+                    android.run("shell","cmd","uimode","night",value)
+                    android.find("Light")
+                    capture("system-"+value)
+            finally:
+                android.run("shell","cmd","uimode","night","auto")
+            print("Theme switch with BLE, restart and system night mode OK",flush=True)
+            return
         if options.settings and not options.tnc:
             android.tap("设置")
             android.find("8.01.53 · 工作台已就绪")
@@ -630,7 +667,7 @@ async def run(args):
     payload = args.mtu - 3
     fixture = Path(__file__).with_name("arm-ble.py")
     board = await asyncio.create_subprocess_exec(
-        sys.executable, fixture, args.archive.resolve(), args.variant, "--turnaround", *(["--panel"] if args.mirror or args.relay or args.settings else []), *(["--long-name"] if args.long_name else []), *([] if args.preinstalled else ["--install"]),
+        sys.executable, fixture, args.archive.resolve(), args.variant, "--turnaround", *(["--panel"] if args.mirror or args.relay or args.settings or args.theme else []), *(["--long-name"] if args.long_name else []), *([] if args.preinstalled else ["--install"]),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     try:
         async with await open_transport(f"tcp-client:127.0.0.1:{args.hci_port}") as hci:
@@ -744,6 +781,7 @@ if __name__ == "__main__":
     parser.add_argument("--sstv",action="store_true",help="test the dedicated SSTV screen with --robot36")
     parser.add_argument("--usb-absent",action="store_true")
     parser.add_argument("--persist",action="store_true")
+    parser.add_argument("--theme",action="store_true")
     parser.add_argument("--settings",action="store_true")
     parser.add_argument("--relay-edges",action="store_true")
     parser.add_argument("--relay",action="store_true")

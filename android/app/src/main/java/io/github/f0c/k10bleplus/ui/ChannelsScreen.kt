@@ -431,16 +431,18 @@ private fun ChannelBands(rows:List<K10Channel>,edit:(K10Channel)->Unit) {
                 val hi=edges[i+1]
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text("$lo–$hi MHz",Modifier.width(105.dp),style=MaterialTheme.typography.labelMedium,color=Muted)
+                    val grid=Outline
+                    val marker=Accent
                     Canvas(Modifier.weight(1f).height(34.dp).pointerInput(channels){
                         detectTapGestures { pt->
                             val freq=lo+pt.x/size.width*(hi-lo)
                             channels.minByOrNull { kotlin.math.abs(it.rxFreqMHz-freq) }?.let(edit)
                         }
                     }){
-                        drawRect(Outline)
+                        drawRect(grid)
                         for(ch in channels){
                             val x=((ch.rxFreqMHz-lo)/(hi-lo)).coerceIn(0.0,1.0).toFloat()*size.width
-                            drawLine(Accent,Offset(x,3f),Offset(x,size.height-3f),2.dp.toPx())
+                            drawLine(marker,Offset(x,3f),Offset(x,size.height-3f),2.dp.toPx())
                         }
                     }
                     Text("  "+channels.size,style=MaterialTheme.typography.labelMedium)

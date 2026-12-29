@@ -72,6 +72,8 @@ fun consecutiveRuns(list: List<K10Channel>): List<List<K10Channel>> {
 data class RelayStats(val pending:Int=0,val relayed:Int=0,val ack:Int=0,val duplicates:Int=0,
     val skipped:Int=0,val failed:Int=0,val last:String="等待射频报文")
 
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
 enum class SettingsSource { DEFAULTS, RADIO, FILE }
 
 class RadioViewModel(application: Application) : AndroidViewModel(application) {
@@ -82,6 +84,15 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences("k10_store_prefs", Context.MODE_PRIVATE)
     private val tlePrefs = application.getSharedPreferences("k10_tle_cache", Context.MODE_PRIVATE)
+
+    private val _theme=MutableStateFlow(ThemeMode.entries.firstOrNull {
+        it.name==prefs.getString("appearance",null)
+    } ?: ThemeMode.SYSTEM)
+    val theme=_theme.asStateFlow()
+    fun setTheme(mode:ThemeMode){
+        _theme.value=mode
+        prefs.edit().putString("appearance",mode.name).apply()
+    }
 
     // UI state
     private val _showBleSheet = MutableStateFlow(false)

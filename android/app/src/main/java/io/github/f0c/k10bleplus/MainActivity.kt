@@ -4,6 +4,11 @@ import android.Manifest
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import io.github.f0c.k10bleplus.store.ThemeMode
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,14 +35,23 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app.visible=true
-        enableEdgeToEdge(statusBarStyle=SystemBarStyle.dark(0xff0e1116.toInt()),
-            navigationBarStyle=SystemBarStyle.dark(0xff0e1116.toInt()))
-
+        enableEdgeToEdge()
         Configuration.getInstance().userAgentValue = packageName
         requestRequiredPermissions()
 
         setContent {
-            K10BlePlusTheme {
+            val mode by viewModel.theme.collectAsState()
+            val dark = when(mode){
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+            }
+            LaunchedEffect(dark){
+                val bar=if(dark) SystemBarStyle.dark(0xff0e1116.toInt())
+                    else SystemBarStyle.light(0xfff2f5fa.toInt(),0xff12171f.toInt())
+                enableEdgeToEdge(statusBarStyle=bar,navigationBarStyle=bar)
+            }
+            K10BlePlusTheme(dark) {
                 MainScreen(vm = viewModel)
             }
         }

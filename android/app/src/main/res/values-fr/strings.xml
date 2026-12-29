@@ -144,4 +144,9 @@
     <string name="sat_watch_armed">Armé : %1$s (%2$s)</string>
     <string name="sat_watch_recording">Enregistrement : %1$s</string>
     <string name="sat_push_page">Envoyer sur l\'écran radio</string>
+    <string name="app_preferences">Préférences</string>
+    <string name="appearance">Thème</string>
+    <string name="appearance_system">Système</string>
+    <string name="appearance_light">Clair</string>
+    <string name="appearance_dark">Sombre</string>
 </resources>

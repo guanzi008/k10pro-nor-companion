@@ -149,4 +149,9 @@
     <string name="sat_watch_recording">Recording: %1$s</string>
     <string name="sat_push_page">Send to Radio Screen</string>
     <string name="usb_features">Update the workbench firmware and resources to enable full USB control.</string>
+    <string name="app_preferences">App preferences</string>
+    <string name="appearance">Theme</string>
+    <string name="appearance_system">System</string>
+    <string name="appearance_light">Light</string>
+    <string name="appearance_dark">Dark</string>
 </resources>

@@ -129,9 +129,9 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
         val fill=when{
             ptt && status.talking->Color(0xffb83832)
             down->Color(0xff275fa8)
-            ptt->Color(0xff1b436d)
-            code==25->Color(0xff203a54)
-            else->Color(0xff1b232e)
+            ptt->if(DarkUi)Color(0xff1b436d) else Color(0xffc9e3ff)
+            code==25->MaterialTheme.colorScheme.secondaryContainer
+            else->MaterialTheme.colorScheme.surfaceVariant
         }
         Box(modifier.clip(shape).background(fill).border(1.dp,if(ptt)Color(0xff3572ad) else Outline,shape)
             .semantics {
@@ -154,7 +154,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
                 })
             }.padding(horizontal=1.dp),contentAlignment=Alignment.Center) {
             Text(if(ptt && status.talking)"发射中" else label,
-                color=if(available || ptt)Ink else Color(0xffa5b4c7),fontSize=if(code in 0..9)16.sp else 12.sp,
+                color=if(down || ptt && status.talking)Color.White else if(available || ptt)Ink else Muted,fontSize=if(code in 0..9)16.sp else 12.sp,
                 fontWeight=if(ptt || code in 0..9)FontWeight.SemiBold else FontWeight.Medium,maxLines=1)
         }
     }
@@ -165,7 +165,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
             val narrow = (if (compact) config.screenWidthDp / 2 else config.screenWidthDp) / config.fontScale < 372
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.SpaceBetween) {
-                if (!narrow) Text("手台屏幕 128×64",fontWeight=FontWeight.SemiBold,color=Color(0xffafc2d9),fontSize=14.sp)
+                if (!narrow) Text("手台屏幕 128×64",fontWeight=FontWeight.SemiBold,color=Muted,fontSize=14.sp)
 
                 Text("实时电台",Modifier.clickable(onClick=radio).padding(5.dp),color=Accent,fontSize=12.sp)
                 Text("收音",Modifier.clickable(onClick=audio).padding(5.dp),color=Accent,fontSize=12.sp)
@@ -249,7 +249,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
     }
     val keyboard:@Composable ()->Unit={
         PanelCard {
-            Text("虚拟按键",fontWeight=FontWeight.SemiBold,color=Color(0xffafc2d9),fontSize=14.sp)
+            Text("虚拟按键",fontWeight=FontWeight.SemiBold,color=Muted,fontSize=14.sp)
             Row(Modifier.fillMaxWidth().height(if(compact)219.dp else 241.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 Column(Modifier.weight(.82f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     sideKeys.forEach { (label,code)->tile(label,code,
