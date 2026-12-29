@@ -4,7 +4,7 @@
 
 网页只有一台 UV-K10 Pro。打开时自动进入仿真，选择 **USB 真机** 或 **蓝牙真机** 后，屏幕显示手台返回的 128 × 64 点阵，键盘操作交给手台处理。
 
-Android 0.7.4 使用顶部八个标签。底部日志可以展开、复制或清空。镜像、收音、信道和电台设置沿用本项目的工作台协议。安装器自动读取 [k10.mm.md](https://k10.mm.md/) 的固件和应用目录。原生电台功能基于 [K10 BLE Plus](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)。
+Android 0.7.5 使用顶部八个标签。底部日志可以展开、复制或清空。镜像、收音、信道和电台设置沿用本项目的工作台协议。安装器自动读取 [k10.mm.md](https://k10.mm.md/) 的固件和应用目录。原生电台功能基于 [K10 BLE Plus](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)。
 
 | 页面 | 操作 |
 | --- | --- |
@@ -103,6 +103,12 @@ python3 -m http.server 8080 --directory web
 ```
 
 构建需要稳定版 Rust 的 `wasm32-unknown-unknown` 目标和 Farad 仓库指定的 Nightly 工具链及 LLVM 工具。网页部署保存与该版本 Farad fork 对应的模拟用应用映像。
+
+## Android 0.7.5
+
+设置 → 应用偏好 → 主题，选择跟随系统、浅色或深色，重启后保留。默认跟随系统。手台镜像仍可单独反色。切换主题不重新连接设备，也不会重新加载安装页面。
+
+槽位 → ACARS 航空报文 → 预览与用法，输入机场代码、缩写或连续的报文原文，可查看中文解释和单位。该工具在本地运行，需要手动输入。手台安装相应版本的 ACARS RX 后可直接查看中文摘要，按 6 切换正文和原始块。
 
 ## Android 0.7.4
 

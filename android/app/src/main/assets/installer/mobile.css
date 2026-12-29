@@ -93,6 +93,16 @@ body.mobile{background:var(--page);color:var(--ink);font:14px/1.5 system-ui,sans
 :root[data-theme=light] .mobile .slot-list .reserved-slot{background:#fff1d8;color:#754403}
 :root[data-theme=light] .mobile :is(.updates,#first,.card,aside,dialog,h1,h2,h3,.versions label,#fw-options,#fw-target,#fw-state-title){color:var(--ink)}
 :root[data-theme=light] .mobile :is(.controls .primary,#cards .bottom button:not(.more,.danger),.primary,.bp-tabs button[aria-pressed=true],.updates>button:first-of-type){background:#105eac!important;color:white;border-color:#105eac}
+.acars-tools{padding:14px;background:var(--page,#eef5f2);border-radius:12px;margin:14px 0;color:var(--ink,#183833)}
+.acars-tools h3{font-size:16px}
+.acars-tools textarea{display:block;box-sizing:border-box;width:100%;max-width:100%;margin:10px 0 8px;padding:9px;border:1px solid var(--border,#aac7bc);border-radius:8px;font:14px/1.45 monospace;resize:vertical}
+.acars-tools div{display:flex;gap:6px;flex-wrap:wrap}
+.acars-tools button{background:var(--button,#d4e8e0);color:inherit;padding:6px 10px}
+.acars-tools dl{display:grid;grid-template-columns:minmax(4em,30%) minmax(0,1fr);gap:6px 10px;overflow-wrap:anywhere}
+.acars-tools dt{font-weight:600}
+.acars-tools dd{margin:0}
+.acars-tools dd:only-child{grid-column:1/-1}
+.acars-tools p{font-size:13px;line-height:1.55}
 
 .mobile .release-bar{display:flex;gap:10px;align-items:center;justify-content:space-between;max-width:700px;margin:0 auto 9px;color:var(--dim);font-size:13px}
 .mobile .release-bar button{flex:none;color:var(--blue);padding:6px 10px}

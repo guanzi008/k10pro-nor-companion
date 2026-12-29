@@ -9,7 +9,7 @@ const src=resolve(process.argv[2]||resolve(base,'../web/docs'));
 const output=resolve(base,'android/app/src/main/assets/installer');
 const {profiles,release}=await import(pathToFileURL(resolve(src,'release.mjs')));
 const data=new Set(['index.html','style.css','firmware.css','mark.svg','app.mjs','boot.mjs','firmware.mjs',
-    'client.mjs','migration.mjs','lbj.mjs','pager.mjs','protocol/frame.mjs','release.mjs','lbj-data.json',
+    'client.mjs','migration.mjs','lbj.mjs','acars.mjs','airports.mjs','pager.mjs','protocol/frame.mjs','release.mjs','lbj-data.json',
     'lbj-routes.json','resources/support.png','downloads/K10-Ovital-1.1.0.apk','guide/k10pro-install.mp4',
     'guide/k10pro-install.webp']);
 const digests=new Map();
@@ -49,6 +49,7 @@ const patch=async(file,changes)=>{
     await writeFile(dest,text);
 };
 await patch('index.html',[
+    ['<head>', '<head><script>if(new URLSearchParams(location.search).get("theme")==="light")document.documentElement.dataset.theme="light"</script>'],
     ['</head>', '<link rel="stylesheet" href="mobile.css"></head>'],
     ['<body>', '<body class="mobile" data-tab="slots">'],
     [/<script type="module" src="app\.mjs(?:\?v=[a-zA-Z0-9.-]+)?"><\/script>/g, '<script type="module" src="mobile.mjs"></script>'],

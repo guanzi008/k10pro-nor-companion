@@ -99,8 +99,9 @@ try{
     };
   });
   page.setDefaultTimeout(30000);
-  await page.goto('http://127.0.0.1:'+server.address().port+'/index.html?edition=workbench&tab=slots');
+  await page.goto('http://127.0.0.1:'+server.address().port+'/index.html?edition=workbench&tab=slots&theme=light');
   await page.waitForFunction(()=>!!window.showTab);
+  assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).colorScheme),'light');
   const tab=section=>page.evaluate(s=>window.showTab(s),section);
   for(const width of [320,360,412,768]){
     await page.setViewportSize({width,height:600});
@@ -133,6 +134,19 @@ try{
   assert.equal(await page.locator('.slot-list button').count(),16);
   assert(linked);
   assert.match(await page.innerText('#status'),/资源已就绪/);
+  await page.fill('#search','acars');
+  await page.click('#cards button.more');
+  for(const theme of ['dark','light']){
+    await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).colorScheme),theme);
+    await page.locator('.acars-tools').getByText('起降',{exact:true}).click();
+    assert.match(await page.innerText('.acars-tools'),/上海浦东/);
+    assert.equal(await page.locator('.bp-tabs button').count(),12);
+    assert(await page.locator('#modal').evaluate(m=>m.scrollWidth<=m.clientWidth+1));
+    assert.equal(await page.locator('.slot-list button').count(),16);
+    assert(linked);
+  }
+  await page.click('#buttons button');
   await page.fill('#search','gnsstest');
   await page.click('#cards button.more');
   assert.equal(await page.locator('.bp-tabs button').count(),9);
