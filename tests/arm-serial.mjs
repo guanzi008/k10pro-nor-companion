@@ -32,7 +32,7 @@ for (const variant of ['main', 'mainDirect']) {
   });
   try {
     assert.equal(await session.identify(), '8.01.53');
-    assert.equal(session.installerVersion, flag === '--companion' ? 15 : 14);
+    assert.equal(session.installerVersion, flag === '--companion' ? 17 : 16);
     const channels = await session.channels(1, 16);
     assert.deepEqual(channels.map(channel => channel.number), Array.from({ length: 16 }, (_, index) => index + 1));
     assert.equal(channels[0].frequency, 435000000);
