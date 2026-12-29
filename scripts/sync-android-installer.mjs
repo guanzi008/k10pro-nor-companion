@@ -12,11 +12,14 @@ const data=new Set(['index.html','style.css','firmware.css','mark.svg','app.mjs'
     'client.mjs','migration.mjs','lbj.mjs','acars.mjs','airports.mjs','pager.mjs','protocol/frame.mjs','release.mjs','lbj-data.json',
     'lbj-routes.json','resources/support.png','downloads/K10-Ovital-1.1.0.apk','guide/k10pro-install.mp4',
     'guide/k10pro-install.webp']);
-const digests=new Map();
+const digests=new Map([
+    ['8.01.53/compat/acarsrx.k10app','a7bb4b61b520f8c2b94a14079f0dc8cd7fab82628c020980042d3006fc8fe0e7'],
+    ['8.01.53/compat/acarsrx-v6.k10app','8dcd6e4e6b76350f8b9dd311057ad18b5158f0c04f35356b3f325fbc28e656f0']
+]);
 for(const [name,item] of Object.entries(release)) if(name.startsWith('main'))
     digests.set('firmware/'+item.cps+'.bin',item.cps);
 for(const p of Object.values(profiles)){
-    for(const item of [p,p.control,p.aprsText,...p.previousControls||[]]) if(item?.asset)
+    for(const item of [p,p.control,p.aprsText,p.flight,...p.previousControls||[]]) if(item?.asset)
        digests.set('resources/'+item.asset+'.bin',item.asset);
 }
 for(const folder of ['','8.01.53/']){
