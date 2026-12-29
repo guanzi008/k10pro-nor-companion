@@ -4,7 +4,7 @@
 
 网页只有一台 UV-K10 Pro。打开时自动进入仿真，选择 **USB 真机** 或 **蓝牙真机** 后，屏幕显示手台返回的 128 × 64 点阵，键盘操作交给手台处理。
 
-Android 0.7.5 使用顶部八个标签。底部日志可以展开、复制或清空。镜像、收音、信道和电台设置沿用本项目的工作台协议。安装器自动读取 [k10.mm.md](https://k10.mm.md/) 的固件和应用目录。原生电台功能基于 [K10 BLE Plus](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)。
+Android 0.7.6 使用顶部八个标签。底部日志可以展开、复制或清空。镜像、收音、信道和电台设置沿用本项目的工作台协议。安装器自动读取 [k10.mm.md](https://k10.mm.md/) 的固件和应用目录。原生电台功能基于 [K10 BLE Plus](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)。
 
 | 页面 | 操作 |
 | --- | --- |
@@ -103,6 +103,10 @@ python3 -m http.server 8080 --directory web
 ```
 
 构建需要稳定版 Rust 的 `wasm32-unknown-unknown` 目标和 Farad 仓库指定的 Nightly 工具链及 LLVM 工具。网页部署保存与该版本 Farad fork 对应的模拟用应用映像。
+
+## Android 0.7.6
+
+支持 8.01.53 工作台固件协议 15 和 17 的 USB 握手、镜像以及槽位切换。内置资源包 8，包含航班位置报告解析器和机场表。请先升级 App，再刷对应的工作台主固件，正常开机连接槽位页安装资源，最后覆盖安装 ACARS RX。旧固件自动选择兼容插件。
 
 ## Android 0.7.5
 

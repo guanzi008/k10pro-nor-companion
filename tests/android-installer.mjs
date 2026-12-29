@@ -19,7 +19,7 @@ const {chromium}=process.env.K10_PLAYWRIGHT ? await import(pathToFileURL(process
 const local=path=>readFile(resolve(root,path));
 const sha=data=>createHash('sha256').update(data).digest('hex');
 for(const [kind,profile] of Object.entries(profiles)){
-  for(const res of [profile,profile.control,profile.aprsText,...profile.previousControls||[]]){
+  for(const res of [profile,profile.control,profile.aprsText,profile.flight,...profile.previousControls||[]]){
     if(res?.asset)assert.equal(sha(await local('resources/'+res.asset+'.bin')),res.asset);
   }
   if(!['main','main49'].includes(kind))continue;
@@ -141,30 +141,44 @@ try{
     assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).colorScheme),theme);
     await page.locator('.acars-tools').getByText('起降',{exact:true}).click();
     assert.match(await page.innerText('.acars-tools'),/上海浦东/);
-    assert.equal(await page.locator('.bp-tabs button').count(),12);
+    await page.locator('.acars-tools').getByText('航班位置报',{exact:true}).click();
+    const flight=await page.innerText('.acars-tools');
+    for(const value of ['越捷航空','VJ5018','北京大兴','30.80111°','113.96194°','次日 00:51'])
+      assert(flight.includes(value),value);
+    assert.equal(await page.locator('.bp-tabs button').count(),25);
+    for(const title of ['航班与航线','经纬度与高度','马赫数与预达','机号与日号']){
+      await page.locator('.bp-tabs').getByText(title,{exact:true}).click();
+      await page.waitForFunction(()=>document.querySelector('#details img')?.naturalWidth===128);
+    }
     assert(await page.locator('#modal').evaluate(m=>m.scrollWidth<=m.clientWidth+1));
     assert.equal(await page.locator('.slot-list button').count(),16);
     assert(linked);
   }
   await page.click('#buttons button');
-  await page.fill('#search','gnsstest');
-  await page.click('#cards button.more');
-  assert.equal(await page.locator('.bp-tabs button').count(),9);
-  await page.click('#buttons button');
-  await page.getByRole('button',{name:'安装',exact:true}).click();
-  await page.click('#buttons .primary');
-  await page.waitForSelector('#transfer-close:visible');
-  assert.equal(await page.innerText('#transfer-count'),'100%');
-  await page.click('#transfer-close');
-  await page.click('.slot-list .filled');
-  await page.click('#cards .overwrite');
-  await page.waitForSelector('#transfer-close:visible');
-  assert.equal(await page.innerText('#transfer-count'),'100%');
-  await page.click('#transfer-close');
-  await page.click('#cards .danger');
-  await page.click('#buttons .danger');
-  await page.waitForFunction(()=>document.getElementById('status').textContent.includes('已删除'));
-  assert.equal(await page.locator('.slot-list .filled').count(),0);
+  for(const id of ['acars','gnsstest']){
+    await page.fill('#search',id);
+    await page.click('#cards button.more');
+    assert.equal(await page.locator('.bp-tabs button').count(),id==='acars'?25:9);
+    await page.click('#buttons button');
+    await page.getByRole('button',{name:'安装',exact:true}).click();
+    await page.click('#buttons .primary');
+    await page.waitForSelector('#transfer-close:visible');
+    assert.equal(await page.innerText('#transfer-count'),'100%');
+    await page.click('#transfer-close');
+    await page.click('.slot-list .filled');
+    await page.click('#cards .overwrite');
+    await page.waitForSelector('#transfer-close:visible');
+    assert.equal(await page.innerText('#transfer-count'),'100%');
+    await page.click('#transfer-close');
+    await page.click('#cards .danger');
+    await page.click('#buttons .danger');
+    await page.waitForFunction(()=>document.getElementById('status').textContent.includes('已删除'));
+    assert.equal(await page.locator('.slot-list .filled').count(),0);
+    assert.equal(await page.inputValue('#search'),'');
+    assert.equal(await page.innerText('#filters .active'),'全部');
+    assert(await page.locator('#cards button.more').count()>1);
+    console.log(id,'installed, overwritten and deleted');
+  }
   await page.evaluate(()=>window.slotConnection(!document.querySelector('.slot-list button')));
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('已断开'));
   assert.equal(opened,0);
