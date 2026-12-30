@@ -45,7 +45,8 @@ internal object AcarsApi {
             AcarsSkill.instruction+"\n当前报文禁用单位推测。仅按明示单位和已确认格式换算，缺少依据的数字保留原值，不给出推测。"
         val user=JSONObject().put("ACARS RAW",analysis.raw.take(2048))
             .put("本地译读",pairs(analysis.fields))
-            .put("单位候选（未确认）",pairs(analysis.estimates)).toString()
+            .put("单位候选（未确认）",pairs(analysis.estimates))
+            .apply{if(analysis.aircraft.isNotEmpty())put("飞机与航迹参考",pairs(analysis.aircraft))}.toString()
         val json=JSONObject().put("model",model)
         return if(provider==AcarsProvider.OPENAI || provider==AcarsProvider.CUSTOM && responses)
             json.put("instructions",guide).put("input",user).put("store",false).put("max_output_tokens",2200)
@@ -145,6 +146,7 @@ private class Vault(private val app:Application) {
 }
 
 class AcarsInbox(app:Application,private val scope:CoroutineScope){
+    internal val flights=FlightLookup(app,scope)
     val blocks=MutableStateFlow<List<AcarsBlock>>(emptyList())
     val enabled=MutableStateFlow(false)
     val hint=MutableStateFlow("")
@@ -184,7 +186,7 @@ class AcarsInbox(app:Application,private val scope:CoroutineScope){
     }
     val busy=MutableStateFlow(false)
     val note=MutableStateFlow("")
-    val result=MutableStateFlow<Pair<String,String>?>(null)
+    val result=MutableStateFlow<Pair<AcarsAnalysis,String>?>(null)
     private var verifier=""
     private var expires=0L
     val authorizing=MutableStateFlow(false)
@@ -278,7 +280,7 @@ class AcarsInbox(app:Application,private val scope:CoroutineScope){
                 val key=vault.read(identity)
                 AcarsApi.answer(AcarsApi.post(AcarsApi.base(address)+path,key,AcarsApi.request(p,name,analysis,useResponses)))
             }
-            result.value=raw to (p.title+" · "+name+"\n"+answer)
+            result.value=analysis to (p.title+" · "+name+"\n"+answer)
         }
     }
 }

@@ -106,10 +106,21 @@ fun AcarsScreen(vm:RadioViewModel){
     val current=picked?:items.firstOrNull()
     var captured by remember{mutableStateOf<AcarsBlock?>(null)}
     val raw=if(manual)typed else current?.raw.orEmpty()
+    val flightKey=FlightKey(raw,if(manual)null else current?.received)
+    val reports by box.flights.reports.collectAsState()
+    val querying by box.flights.pending.collectAsState()
     val rows=decodeLocal(raw)
-    val analysis=remember(raw,rows,infer){
+    val input=remember(flightKey,rows){FlightInput.from(flightKey,rows)}
+    val evidence=reports[flightKey]?.takeIf{it.input==input}
+    val analysis=remember(input,rows,infer,evidence){
         val parsed=AcarsSkill.analyse(raw,rows)
-        if(infer)parsed else parsed.copy(estimates=emptyList(),allowInference=false)
+        val enabledHints=infer && parsed.allowInference
+        parsed.copy(received=flightKey.received,allowInference=enabledHints,
+            estimates=if(enabledHints)parsed.estimates else emptyList(),
+            aircraft=evidence?.forAi(parsed.fields,enabledHints).orEmpty())
+    }
+    val checks=remember(analysis,evidence){
+        if(analysis.allowInference && evidence!=null)FlightRules.checks(evidence,analysis.fields) else emptyList()
     }
     val scroll=rememberScrollState()
     val example="2.B12345 111 M01AMU1234POS CAS 270,LAT N 31.413,LON E120.016,ALT 35000,FOB 015839,UTC 235901,PD -125.0,WD -105,WS 075,TAT -36"
@@ -163,6 +174,13 @@ fun AcarsScreen(vm:RadioViewModel){
         }
         if(raw.isNotBlank()){
             Block{
+                FlightCard(input,evidence,querying==flightKey,checks){
+                    // Freeze the selected block before the next notification arrives.
+                    if(!manual)picked=current
+                    box.flights.start(input)
+                }
+            }
+            Block{
                 Text("本地译读",fontWeight=FontWeight.Bold,color=Accent)
                 SelectionContainer{
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -173,11 +191,15 @@ fun AcarsScreen(vm:RadioViewModel){
                     }
                 }
             }
-            if(analysis.estimates.isNotEmpty())Block{
+            // Prefer an actual matching observation to a generic scale hint.
+            val localEstimates=analysis.estimates.filterNot{(key,_)->
+                checks.any{it.first==key && it.second.contains("与观测接近")}
+            }
+            if(localEstimates.isNotEmpty())Block{
                 Text("单位推测 · 请核对",fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.tertiary)
                 SelectionContainer{
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        for((k,v) in analysis.estimates){
+                        for((k,v) in localEstimates){
                             Text(k,fontWeight=FontWeight.Medium,fontSize=14.sp)
                             Text(v,color=Muted,fontSize=13.sp,lineHeight=19.sp)
                         }
@@ -193,11 +215,11 @@ fun AcarsScreen(vm:RadioViewModel){
                 SelectionContainer{Text(readable,fontFamily=FontFamily.Monospace,fontSize=13.sp,lineHeight=19.sp)}
                 HorizontalDivider()
                 Text(provider.title+" · "+activeModel,color=Muted,fontSize=13.sp)
-                Button({if(configured){captured=if(manual)null else current;ask=analysis}else settings=true},enabled=!busy && rows.isNotEmpty(),modifier=Modifier.fillMaxWidth()){
-                    Text(if(busy)"正在请求…" else if(configured)"AI 解析这条报文" else "配置 AI 解析")
+                Button({if(configured){captured=if(manual)null else current;ask=analysis}else settings=true},enabled=!busy && querying!=flightKey && rows.isNotEmpty(),modifier=Modifier.fillMaxWidth()){
+                    Text(if(querying==flightKey)"正在核对飞机资料…" else if(busy)"正在请求…" else if(configured)"AI 解析这条报文" else "配置 AI 解析")
                 }
                 if(note.isNotEmpty())Text(note,color=Muted)
-                result?.takeIf{it.first==raw}?.let{
+                result?.takeIf{it.first==analysis}?.let{
                     Text("AI 解读 · 请对照原文",color=Accent)
                     SelectionContainer{Text(it.second)}
                 }
@@ -206,15 +228,17 @@ fun AcarsScreen(vm:RadioViewModel){
     }
     if(settings)AcarsSettings(box){settings=false}
     if(clear)AlertDialog(onDismissRequest={clear=false},title={Text("清空本次接收记录？")},
-        confirmButton={TextButton({box.blocks.value=emptyList();box.result.value=null;picked=null;clear=false}){Text("清空")}},
+        confirmButton={TextButton({box.blocks.value=emptyList();box.result.value=null;box.flights.clear();picked=null;clear=false}){Text("清空")}},
         dismissButton={TextButton({clear=false}){Text("取消")}})
     ask?.let{data->
         AlertDialog(onDismissRequest={ask=null},title={Text("发送给 "+provider.title+"？")},
             text={Column(Modifier.verticalScroll(rememberScrollState())){
                 Text("发送这条报文及其本地译读"+(if(data.estimates.isEmpty())"" else "和单位推测")+"。可能含航班和位置，服务商可能收费。")
+                if(data.aircraft.isNotEmpty())Text("还将附上本次查询的参考资料。未匹配的航迹不会发送。")
                 Text(activeModel,color=Accent)
                 Text(box.base(provider),color=Muted)
                 Text(data.raw.map{if(it.code<32)' ' else it}.joinToString(""),fontFamily=FontFamily.Monospace)
+                for((k,v) in data.aircraft)Text(k+" · "+v,fontSize=13.sp)
             }},
             confirmButton={TextButton({if(!manual)picked=captured;box.explain(data);ask=null}){Text("发送并解析")}},
             dismissButton={TextButton({ask=null}){Text("取消")}})
