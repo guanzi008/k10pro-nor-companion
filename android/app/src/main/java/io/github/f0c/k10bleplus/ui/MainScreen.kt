@@ -31,7 +31,7 @@ internal val Outline:Color @Composable get() = MaterialTheme.colorScheme.outline
 internal val Panel:Color @Composable get() = MaterialTheme.colorScheme.surface
 internal val DarkUi:Boolean @Composable get() = io.github.f0c.k10bleplus.ui.theme.LocalDark.current
 private val Nav:Color @Composable get() = if(DarkUi)Color(0xff12171f) else Panel
-private val mainTabs=listOf("slots" to "槽位","channels" to "信道","mirror" to "镜像","map" to "地图",
+private val mainTabs=listOf("slots" to "槽位","channels" to "信道","mirror" to "镜像","map" to "地图","acars" to "ACARS",
     "pass" to "过境","fw" to "固件","settings" to "设置","updates" to "更新")
 private val installTabs=setOf("slots","fw","updates")
 
@@ -181,6 +181,11 @@ fun MainScreen(vm:RadioViewModel) {
     val config=LocalConfiguration.current
     val compact=config.screenHeightDp<480
     val shortScreen=config.screenHeightDp < 640
+    // Switching activities or leaving this page must not leave the
+    // shared link permanently in notification-only mode.
+    LaunchedEffect(tab){
+        if(tab!="acars" && vm.acars.enabled.value)vm.receiveAcars(false)
+    }
     val radar=tab=="pass" && selectedPass!=null && shortScreen
     val mapFocus=tab=="map" && (shortScreen || mapTarget != 0 && config.screenHeightDp < 720)
     val installer=tab in installTabs
@@ -220,11 +225,11 @@ fun MainScreen(vm:RadioViewModel) {
             Row(Modifier.fillMaxWidth().background(Nav)){
                 mainTabs.forEach { (key,title)->
                     val active=tab==key
-                    Box(Modifier.weight(1f).height(if(compact)35.dp else 44.dp)
+                    Box(Modifier.weight(if(key=="acars")1.55f else 1f).height(if(compact)35.dp else 44.dp)
                         .background(if(active)MaterialTheme.colorScheme.surfaceVariant else Nav)
                         .clickable(enabled=!ui.busy && !transfer && !sending,role=Role.Tab){go(key)}
                         .semantics{selected=active},contentAlignment=Alignment.Center){
-                        Text(title,fontSize=if(config.screenWidthDp<360)12.sp else 14.sp,
+                        Text(title,fontSize=if(config.screenWidthDp<360 || key=="acars")12.sp else 14.sp,
                             color=if(active)Accent else Muted,maxLines=1)
                         if(active)Box(Modifier.fillMaxWidth().height(2.dp).background(Color(0xff2a83ea)).align(Alignment.BottomCenter))
                     }
@@ -235,6 +240,7 @@ fun MainScreen(vm:RadioViewModel) {
         CompositionLocalProvider(LocalContentColor provides Ink) {
         Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.safeDrawing)){
             when(tab){
+                "acars"->AcarsScreen(vm)
                 "channels"->ChannelsScreen(vm)
                 "mirror"->when(page){
                     "radio"->RadioHomeScreen(vm){page="mirror"}

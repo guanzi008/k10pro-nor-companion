@@ -1,6 +1,7 @@
 package io.github.f0c.k10bleplus.ble
 
 import android.annotation.SuppressLint
+import io.github.f0c.k10bleplus.acars.*
 import io.github.f0c.k10bleplus.protocol.Mirror
 import android.app.PendingIntent
 import android.bluetooth.BluetoothAdapter
@@ -148,6 +149,19 @@ class K10BleManager(private val context: Context) {
     val hasRecentAudioTraffic: Boolean
         get() = audioOn && lastAudioFrameUptimeMs > 0L && (SystemClock.uptimeMillis() - lastAudioFrameUptimeMs) < 2000L
 
+    private val acarsStream=AcarsStream()
+    @Volatile var acarsOnly=false
+        private set
+    var onAcars:((List<AcarsBlock>,Int,Int)->Unit)?=null
+    fun acarsMode(on:Boolean){
+        if(on==acarsOnly)return
+        acarsStream.reset()
+        if(on){
+            quietStatusReads=0
+            failedHealthChecks=0
+        }
+        acarsOnly=on
+    }
     var onAprsFrameReceived: ((ByteArray) -> Unit)? = null
     var onRadioPosition: ((Stock53.Gps) -> Unit)? = null
     var onAudioFrame: ((ByteArray, Long) -> Unit)? = null
@@ -163,7 +177,7 @@ class K10BleManager(private val context: Context) {
     @Volatile private var workbenchReady = false
     @Volatile private var passwordProtected = false
     @Volatile private var identityReady = false
-    val canReadStock: Boolean get() = identityReady && !passwordProtected
+    val canReadStock: Boolean get() = identityReady && !passwordProtected && !(acarsOnly && !isUsb)
     @Volatile var lastStockStatus: Stock53.LiveStatus? = null
         private set
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
@@ -660,6 +674,7 @@ class K10BleManager(private val context: Context) {
     }
 
     private fun cleanupConnection() {
+        acarsStream.reset()
         generation++
         val waiting = installerOpen
         installerOpen = null
@@ -877,6 +892,12 @@ class K10BleManager(private val context: Context) {
 
     private fun handleIncomingBytes(data: ByteArray) {
         if (data.isEmpty()) return
+        if(acarsOnly && !isUsb){
+            _rxBytes.value+=data.size
+            val blocks=acarsStream.append(data)
+            onAcars?.invoke(blocks,acarsStream.invalid,acarsStream.gaps)
+            return
+        }
         if (!audioOn || isUsb) when (lastStockStatus?.reportMode) {
             6 -> reports.receiveKiss(data) { onAprsFrameReceived?.invoke(it) }
             7, null -> reports.receiveNmea(data) { onRadioPosition?.invoke(it) }
@@ -977,6 +998,7 @@ class K10BleManager(private val context: Context) {
         val token = generation
         return cmdMutex.withLock {
             check(token == generation && _state.value.isConnected) { "手台连接已改变" }
+            check(!acarsOnly || isUsb){"ACARS 正在接收，请先退出接收模式"}
             check(allowed()){"请求已取消"}
             val port = usb
             check(!usingSlots || expectReply==0x4b81){"正在管理应用槽"}
@@ -1032,6 +1054,7 @@ class K10BleManager(private val context: Context) {
         try {
             for (attempt in 1..attempts) {
                 check(connection === gatt) { "蓝牙已断开" }
+                if(acarsOnly)throw CancellationException("ACARS 接收中")
                 val before = _rxBytes.value
                 if (!deferred.isCompleted) writeRaw(frame)
                 val wait = if (attempt < attempts) 1400L else timeoutMs
@@ -1043,6 +1066,7 @@ class K10BleManager(private val context: Context) {
                     check(connection === gatt) { "蓝牙已断开" }
                     return reply
                 }
+                if(acarsOnly)throw CancellationException("ACARS 接收中")
                 val bytes = _rxBytes.value - before
                 val stage = if (hello) "固件握手" else "命令 0x${expectReply.toString(16)}"
                 log("$stage $attempt/$attempts · FFF2 写入完成，FFF3 收到 ${bytes} B")
@@ -1119,7 +1143,7 @@ class K10BleManager(private val context: Context) {
             if (isUsb && rep.body[16].toInt() == 0) {
                 val request = K10Protocol.packFrame(0x4b80, byteArrayOf(-1,0,1,0))
                 val info = sendCommand(request, 0x4b81).body
-                check(info.size == 16 && (info[5].toInt() == 15 || info[5].toInt() == 17 || info[5].toInt() == 19) &&
+                check(info.size == 16 && (info[5].toInt() == 15 || info[5].toInt() == 17 || info[5].toInt() == 19 || info[5].toInt() == 21) &&
                     info.take(8) == listOf<Byte>(-1,0,1,0,0,info[5],16,0)) {
                     "USB 需要 8.01.53 工作台固件"
                 }
@@ -1135,7 +1159,7 @@ class K10BleManager(private val context: Context) {
             val message = "固件握手失败 · ${error.message}"
             log(message)
             gattHandler.post {
-                if (token == generation && !identityReady) {
+                if (token == generation && !identityReady && (!acarsOnly || isUsb)) {
                     val lost=!isUsb && !userInitiatedDisconnect && error is GattWriteFailure
                     cleanupConnection()
                     _state.value = BleConnectionState.Error(message)

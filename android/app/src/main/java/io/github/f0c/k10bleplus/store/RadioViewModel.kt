@@ -1,6 +1,7 @@
 package io.github.f0c.k10bleplus.store
 
 import android.annotation.SuppressLint
+import io.github.f0c.k10bleplus.acars.*
 import android.app.Application
 import android.content.Context
 import android.location.Location
@@ -78,6 +79,28 @@ enum class SettingsSource { DEFAULTS, RADIO, FILE }
 
 class RadioViewModel(application: Application) : AndroidViewModel(application) {
     val ble = K10BleManager(application)
+    val acars=AcarsInbox(application,viewModelScope)
+    private var acarsJob:Job?=null
+    fun receiveAcars(on:Boolean) {
+        if(acars.enabled.value==on)return
+        if(on && (ble.isUsb || ble.state.value.isUsb || _isBusy.value || _packetSending.value || ble.audioOn || audio.wanted.value)){
+            acars.hint.value="请先断开 USB 并结束收音或传输，再开启蓝牙接收"
+            return
+        }
+        acarsJob?.cancel()
+        acars.enabled.value=on
+        acars.hint.value=""
+        if(on){
+            connectionJob?.cancel()
+            profileJob?.cancel()
+            _liveReady.value=false
+            ble.acarsMode(true)
+            acarsJob=viewModelScope.launch {mirror.stopAndJoin()}
+        }else{
+            ble.acarsMode(false)
+            if(ble.state.value.isConnected && !ble.isUsb)ble.onConnectedReady?.invoke()
+        }
+    }
     val audio = K10AudioEngine(application)
     val mirror = MirrorController(viewModelScope,ble,audio)
     val aprsIs = AprsIsClient()
@@ -572,6 +595,9 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         }
         ble.onAudioFrame = { data, ts -> audio.onLegacy12BitFrame(data, ts) }
         audio.onStatusCallback = { viewModelScope.launch { tracker.tick() } }
+        ble.onAcars={batch,invalid,gaps->
+            viewModelScope.launch {if(acars.enabled.value)acars.accept(batch,invalid,gaps)}
+        }
         ble.onAprsFrameReceived = { ax25 ->
             val pkt = Ax25Aprs.decodeAX25(ax25, AprsDirection.RX)
             if (pkt != null) {
@@ -588,7 +614,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         ble.onConnectedReady = {
             connectionJob?.cancel()
             connectionGeneration++
-            connectionJob = viewModelScope.launch { onRadioConnected() }
+            if(ble.isUsb && acars.enabled.value){
+                acars.enabled.value=false
+                ble.acarsMode(false)
+            }
+            if(ble.acarsOnly)appendLog("ACARS 蓝牙通知已就绪")
+            else connectionJob = viewModelScope.launch { onRadioConnected() }
         }
         ble.onDisconnected = {
             connectionGeneration++
