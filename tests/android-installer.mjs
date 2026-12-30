@@ -162,8 +162,8 @@ try{
     const flight=await page.innerText('.acars-tools');
     for(const value of ['越捷航空','VJ5018','北京大兴','30.80111°','113.96194°','次日 00:51'])
       assert(flight.includes(value),value);
-    assert.equal(await page.locator('.bp-tabs button').count(),39);
-    for(const title of ['航班与航线','经纬度与高度','马赫数与预达','机号与日号']){
+    assert.equal(await page.locator('.bp-tabs button').count(),41);
+    for(const title of ['东航位置','高度与风向','开始','等待','航班与航线','经纬度与高度','马赫数与预达','机号与日号']){
       await page.locator('.bp-tabs').getByText(title,{exact:true}).click();
       await page.waitForFunction(()=>document.querySelector('#details img')?.naturalWidth===128);
     }
@@ -175,7 +175,7 @@ try{
   for(const id of ['acars','gnsstest']){
     await page.fill('#search',id);
     await page.click('#cards button.more');
-    assert.equal(await page.locator('.bp-tabs button').count(),id==='acars'?39:9);
+    assert.equal(await page.locator('.bp-tabs button').count(),id==='acars'?41:9);
     await page.click('#buttons button');
     await page.getByRole('button',{name:'安装',exact:true}).click();
     await page.click('#buttons .primary');
