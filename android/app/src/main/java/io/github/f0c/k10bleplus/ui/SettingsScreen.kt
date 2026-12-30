@@ -68,6 +68,12 @@ import io.github.f0c.k10bleplus.ui.theme.K10Red
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(vm: RadioViewModel,navigate:(String)->Unit) {
+    var showAcars by remember { mutableStateOf(false) }
+    val acarsProvider by vm.acars.provider.collectAsState()
+    val acarsModel by vm.acars.activeModel.collectAsState()
+    val acarsKey by vm.acars.configured.collectAsState()
+    val inference by vm.acars.inferUnits.collectAsState()
+    if(showAcars)AcarsSettings(vm.acars){showAcars=false}
     val firmware by vm.ble.firmwareVersion.collectAsState()
     val appearance by vm.theme.collectAsState()
     val live by vm.liveReady.collectAsState()
@@ -149,6 +155,22 @@ fun SettingsScreen(vm: RadioViewModel,navigate:(String)->Unit) {
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         OutlinedButton({navigate("fw")},enabled=!isBusy && !sending,modifier=Modifier.weight(1f)){Text("进入固件页")}
                         OutlinedButton({navigate("slots")},enabled=!isBusy && !sending,modifier=Modifier.weight(1f)){Text("检查资源")}
+                    }
+                }
+            }
+            Surface(shape=RoundedCornerShape(14.dp),tonalElevation=2.dp){
+                Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text("ACARS 报文解析",fontWeight=FontWeight.SemiBold)
+                    Text(acarsProvider.title+" · "+acarsModel.ifBlank{"未选择模型"},color=Accent)
+                    Text(if(acarsKey)"已配置密钥 · 仅在确认后发送单条报文" else "本地译读可离线使用，AI 解析需配置密钥或授权",style=MaterialTheme.typography.bodySmall)
+                    OutlinedButton({showAcars=true},modifier=Modifier.fillMaxWidth()){Text("AI 服务与模型")}
+                    HorizontalDivider()
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                            Text("单位推测",fontWeight=FontWeight.Medium)
+                            Text("对照同报字段和常见量级，单列候选单位和依据。",style=MaterialTheme.typography.bodySmall,color=Muted)
+                        }
+                        Switch(checked=inference,onCheckedChange=vm.acars::setInference)
                     }
                 }
             }

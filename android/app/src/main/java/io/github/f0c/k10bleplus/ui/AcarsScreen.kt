@@ -1,8 +1,6 @@
 package io.github.f0c.k10bleplus.ui
 
 import android.annotation.SuppressLint
-import android.content.Intent
-import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -19,10 +17,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import io.github.f0c.k10bleplus.acars.*
 import io.github.f0c.k10bleplus.store.RadioViewModel
 import java.io.ByteArrayInputStream
@@ -84,59 +80,6 @@ private fun decodeLocal(raw:String):List<Pair<String,String>>{
         verticalArrangement=Arrangement.spacedBy(8.dp),content=content)
 }
 
-@Composable private fun AcarsSettings(inbox:AcarsInbox,close:()->Unit){
-    val context=LocalContext.current
-    val provider by inbox.provider.collectAsState()
-    val busy by inbox.busy.collectAsState()
-    val saved by inbox.configured.collectAsState()
-    val pending by inbox.authorizing.collectAsState()
-    val note by inbox.note.collectAsState()
-    var model by remember(provider){mutableStateOf(inbox.model(provider))}
-    var base by remember(provider){mutableStateOf(inbox.base(provider))}
-    var token by remember(provider){mutableStateOf("")}
-    var code by remember(provider){mutableStateOf("")}
-    AlertDialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false),
-        modifier=Modifier.fillMaxWidth().heightIn(max=(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.86f).dp).padding(horizontal=10.dp).imePadding(),
-        title={Text("AI 解析设置",fontSize=20.sp)},
-        text={
-            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                AcarsProvider.entries.chunked(2).forEach{pair->
-                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                        pair.forEach{item->
-                            FilterChip(item==provider,{inbox.select(item)},label={Text(item.title,fontSize=13.sp)},
-                                enabled=!busy,modifier=Modifier.weight(1f))
-                        }
-                    }
-                }
-                if(provider==AcarsProvider.CUSTOM){
-                    OutlinedTextField(base,{base=it.trim()},singleLine=true,label={Text("HTTPS 根地址，含版本路径")},modifier=Modifier.fillMaxWidth())
-                    Text("使用 /chat/completions，密钥仅用于保存的根地址。",color=Muted)
-                }else Text(base,color=Muted)
-                OutlinedTextField(model,{model=it},singleLine=true,label={Text("模型")},modifier=Modifier.fillMaxWidth())
-                OutlinedTextField(token,{token=it.trim()},singleLine=true,
-                    label={Text(if(saved)"已保存密钥，留空保留" else "API Key")},
-                    visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
-                if(provider==AcarsProvider.ROUTER){
-                    OutlinedButton({
-                        val url=inbox.login()
-                        runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}
-                            .onFailure{inbox.cancelLogin();inbox.note.value="无法打开浏览器"}
-                    },enabled=!busy){Text(if(pending)"重新打开登录页" else "登录 OpenRouter 授权")}
-                    if(pending){
-                        OutlinedTextField(code,{code=it.trim()},label={Text("一次性授权码")},singleLine=true,
-                            visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
-                        Button({inbox.authorize(code);code=""},enabled=code.isNotBlank()&&!busy){Text("完成授权")}
-                    }
-                }else Text("也可以选择 OpenRouter，用浏览器登录并授权。",color=Muted)
-                if(saved)TextButton({inbox.clearKey();token=""},enabled=!busy){Text("移除本机密钥")}
-                Text("密钥保存在本机。AI 调用可能产生费用，原始报文仅在确认发送后交给所选服务。",color=Muted)
-                if(note.isNotEmpty())Text(note,color=Accent)
-                if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-        },dismissButton={TextButton(onClick=close){Text("关闭")}},
-        confirmButton={Button({inbox.save(base,model,token);token=""},enabled=!busy){Text("保存")}})
-}
-
 @Composable
 fun AcarsScreen(vm:RadioViewModel){
     val box=vm.acars
@@ -147,6 +90,8 @@ fun AcarsScreen(vm:RadioViewModel){
     val hint by box.hint.collectAsState()
     val note by box.note.collectAsState()
     val provider by box.provider.collectAsState()
+    val activeModel by box.activeModel.collectAsState()
+    val infer by box.inferUnits.collectAsState()
     val configured by box.configured.collectAsState()
     val result by box.result.collectAsState()
     val busy by box.busy.collectAsState()
@@ -156,12 +101,16 @@ fun AcarsScreen(vm:RadioViewModel){
     var typed by remember{mutableStateOf("")}
     var manual by remember{mutableStateOf(false)}
     var settings by remember{mutableStateOf(false)}
-    var ask by remember{mutableStateOf<String?>(null)}
+    var ask by remember{mutableStateOf<AcarsAnalysis?>(null)}
     var clear by remember{mutableStateOf(false)}
     val current=picked?:items.firstOrNull()
     var captured by remember{mutableStateOf<AcarsBlock?>(null)}
     val raw=if(manual)typed else current?.raw.orEmpty()
     val rows=decodeLocal(raw)
+    val analysis=remember(raw,rows,infer){
+        val parsed=AcarsSkill.analyse(raw,rows)
+        if(infer)parsed else parsed.copy(estimates=emptyList(),allowInference=false)
+    }
     val scroll=rememberScrollState()
     val example="2.B12345 111 M01AMU1234POS CAS 270,LAT N 31.413,LON E120.016,ALT 35000,FOB 015839,UTC 235901,PD -125.0,WD -105,WS 075,TAT -36"
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -224,6 +173,17 @@ fun AcarsScreen(vm:RadioViewModel){
                     }
                 }
             }
+            if(analysis.estimates.isNotEmpty())Block{
+                Text("单位推测 · 请核对",fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.tertiary)
+                SelectionContainer{
+                    Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        for((k,v) in analysis.estimates){
+                            Text(k,fontWeight=FontWeight.Medium,fontSize=14.sp)
+                            Text(v,color=Muted,fontSize=13.sp,lineHeight=19.sp)
+                        }
+                    }
+                }
+            }
             Block{
                 val readable=if(manual)raw else current?.printable.orEmpty()
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
@@ -232,8 +192,8 @@ fun AcarsScreen(vm:RadioViewModel){
                 }
                 SelectionContainer{Text(readable,fontFamily=FontFamily.Monospace,fontSize=13.sp,lineHeight=19.sp)}
                 HorizontalDivider()
-                Text(provider.title+" · "+box.model(provider),color=Muted,fontSize=13.sp)
-                Button({if(configured){captured=if(manual)null else current;ask=raw}else settings=true},enabled=!busy,modifier=Modifier.fillMaxWidth()){
+                Text(provider.title+" · "+activeModel,color=Muted,fontSize=13.sp)
+                Button({if(configured){captured=if(manual)null else current;ask=analysis}else settings=true},enabled=!busy && rows.isNotEmpty(),modifier=Modifier.fillMaxWidth()){
                     Text(if(busy)"正在请求…" else if(configured)"AI 解析这条报文" else "配置 AI 解析")
                 }
                 if(note.isNotEmpty())Text(note,color=Muted)
@@ -251,9 +211,10 @@ fun AcarsScreen(vm:RadioViewModel){
     ask?.let{data->
         AlertDialog(onDismissRequest={ask=null},title={Text("发送给 "+provider.title+"？")},
             text={Column(Modifier.verticalScroll(rememberScrollState())){
-                Text("仅发送下方一条报文，可能含航班和位置。服务商可能收费。")
+                Text("发送这条报文及其本地译读"+(if(data.estimates.isEmpty())"" else "和单位推测")+"。可能含航班和位置，服务商可能收费。")
+                Text(activeModel,color=Accent)
                 Text(box.base(provider),color=Muted)
-                Text(data.map{if(it.code<32)' ' else it}.joinToString(""),fontFamily=FontFamily.Monospace)
+                Text(data.raw.map{if(it.code<32)' ' else it}.joinToString(""),fontFamily=FontFamily.Monospace)
             }},
             confirmButton={TextButton({if(!manual)picked=captured;box.explain(data);ask=null}){Text("发送并解析")}},
             dismissButton={TextButton({ask=null}){Text("取消")}})
