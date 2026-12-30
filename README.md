@@ -4,7 +4,7 @@
 
 网页只有一台 UV-K10 Pro。打开时自动进入仿真，选择 **USB 真机** 或 **蓝牙真机** 后，屏幕显示手台返回的 128 × 64 点阵，键盘操作交给手台处理。
 
-Android 0.7.10 使用顶部九个标签。底部日志可以展开、复制或清空。镜像、收音、信道和电台设置沿用本项目的工作台协议。安装器自动读取 [k10.mm.md](https://k10.mm.md/) 的固件和应用目录。原生电台功能基于 [K10 BLE Plus](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)。
+Android 0.7.11 使用顶部九个标签。底部日志可以展开、复制或清空。镜像、收音、信道和电台设置沿用本项目的工作台协议。安装器自动读取 [k10.mm.md](https://k10.mm.md/) 的固件和应用目录。原生电台功能基于 [K10 BLE Plus](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)。
 
 | 页面 | 操作 |
 | --- | --- |
@@ -104,6 +104,31 @@ python3 -m http.server 8080 --directory web
 ```
 
 构建需要稳定版 Rust 的 `wasm32-unknown-unknown` 目标和 Farad 仓库指定的 Nightly 工具链及 LLVM 工具。网页部署保存与该版本 Farad fork 对应的模拟用应用映像。
+
+## Android 0.7.11
+
+### 飞机资料与航迹
+
+在 ACARS 页面接收一条报文或粘贴 RAW，点「联网查询飞机资料」。也可单独输入机号或航班号试查。查询会固定当前报文，收到新报文后仍可继续阅读。点「返回最新」恢复跟随。使用 ACARS RX 10 的用户只需升级 APK。
+
+- [ADSBDB](https://github.com/mrjackwills/adsbdb) 提供登记机号、制造商、机型、ICAO 24 位地址、登记所有人和呼号对应的参考机场。呼号资料不能证明实际起降机场或当天执飞机型。
+- [adsb.lol](https://www.adsb.lol/docs/open-data/api) 提供 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 许可的 ADS-B 数据。先查快照，必要时按机号对应的 ICAO 地址回查近期航迹。数据字段参考 [readsb JSON](https://github.com/wiedehopf/readsb/blob/dev/README-json.md)。地面站覆盖、限流和网络状况会影响结果。缺少数据时本地译读仍可使用。
+- 只有点击查询才联网。各请求使用机号、航班号或它们对应的查询标识，不上传报文正文、录音、手机位置或 AI 密钥。查询结果仅缓存在内存中。AI 单独确认发送，确认页列出可附加的资料。未匹配的快照不进入 AI 请求。
+
+### 单位核对
+
+使用 UTC 报告时间。带日期的历史报文按报文日期处理。手台实收报文缺日期时取最接近接收时刻的 UTC 日期，跨午夜也会核对日号。无报告时刻时明确标注按手机收报时间比对。手动粘贴的无日期报文只作资料查询。
+
+本版的匹配条件为机号相符、没有呼号或机型等冲突、时差不超过 120 秒，且距离不超过 5 千米加每秒 0.36 千米，最大 35 千米。这些是应用的筛选条件。缺少位置、仅航班号相同、续块、地面状态、位置过期或身份冲突时不使用观测值推断单位。气压高度和几何高度分开，地速、真空速和指示空速分别核对。若明示单位与观测冲突，保留原值并显示差异。
+
+公开航迹不提供实际余油。仅当登记机型匹配时，用下列构型数据排查明显偏大的油量候选。油箱选装、实际油品和密度可能不同。超过参考值 8% 才提示偏大，不能据此直接认定另一种单位正确。两种候选都合理时保留两者。关闭「单位推测」可停用附加换算。
+
+| 机型 | 参考构型和出处 |
+| --- | --- |
+| C919 | [中国商飞机场规划手册](https://www.comac.cc/fujian/c919acap_cn.pdf#page=111)航程计算示例，19.560 吨 |
+| B738 | [波音 737-800 机场规划手册](https://www.boeing.com/content/dam/boeing/v2/airports/acaps/737_RevA.pdf#page=43)，20.894 吨 |
+| A320 | [空客 A320ceo CFM 构型](https://www.airbus.com/sites/default/files/2023-05/Airbus-techdata-AC-A320_0523.pdf#page=38)，24,209 升，按手册参考密度 0.785 千克/升约 19.004 吨 |
+| A20N、A21N | [A320neo](https://www.aircraft.airbus.com/en/aircraft/a320-family/a320neo) 和 [A321neo](https://www.aircraft.airbus.com/en/aircraft/a320-family/a321neo) 标称容量分别为 26,730 升和 32,940 升，按同一参考密度约 20.983 和 25.858 吨 |
 
 ## Android 0.7.10
 
