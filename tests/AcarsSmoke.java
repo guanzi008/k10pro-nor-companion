@@ -47,6 +47,31 @@ public class AcarsSmoke{
       boolean failed=false;try{api.base(x);}catch(Exception e){failed=true;}check(failed);
     }
     check(api.base("https://example.test/v1/").equals("https://example.test/v1"));
+    // Public response shapes with deterministic timestamps. Never use a
+    // geometric altitude, stale point or mismatched registration as evidence.
+    FlightParser parser=FlightParser.INSTANCE;
+    FlightInput report=new FlightInput(new FlightKey("mock",null),"B-919A","MU5101",new Geo(30.402,115.368),
+        1790000000000L,false,null,false,false);
+    JSONObject db=new JSONObject("{response:{aircraft:{type:'C919',icao_type:'C919',registration:'B-919A',mode_s:'781EF0'}}}");
+    Airframe plane=parser.aircraft(db,"B-919A");
+    check(plane!=null && parser.aircraft(db,"B-1234")==null);
+    JSONObject flights=new JSONObject("{response:{flightroute:{callsign:'MU5101',callsign_icao:'CES5101',origin:{icao_code:'ZSSS'},destination:{icao_code:'ZBAA'}}}}");
+    AirRoute route=parser.route(flights,"MU5101",Collections.singletonMap("ZSSS","上海虹桥"));
+    check(route!=null && route.getOrigin().contains("上海虹桥"));
+    check(parser.route(flights,"MU5102",Collections.emptyMap())==null);
+    JSONObject radar=new JSONObject("{now:1790000001000,ac:[{r:'B-919A',hex:'781ef0',flight:'CES5101 ',seen:1,seen_pos:1,lat:30.402,lon:115.368,alt_baro:22600,gs:435}]}");
+    long now=1790000001000L;
+    Observation live=parser.live(radar,report,plane,route,now);
+    check(live!=null && live.getTime()==now-1000);
+    check(FlightRules.INSTANCE.match(report,plane,route,live).getMatched());
+    check(!FlightRules.INSTANCE.match(report,plane,route,parser.live(radar,report,plane,route,now+180000)).getMatched());
+    radar.getJSONArray("ac").getJSONObject(0).put("r","B-1234");
+    check(parser.live(radar,report,plane,route,now)==null);
+    JSONObject tr=new JSONObject("{timestamp:1790000000,r:'B-919A',icao:'781ef0',trace:[[0,30.402,115.368,22800,435,270,1,-320],[1,30.402,115.368,22800,435,270,12,-320,{flight:'CES5101'}]]}");
+    Observation obs=parser.recent(tr,report,plane,now);
+    check(obs!=null && obs.getTime()==now && obs.getBaroFt()==null && obs.getClimbFpm()==null);
+    tr.put("icao","abcdef");
+    check(parser.recent(tr,report,plane,now)==null);
     AcarsStream s=new AcarsStream();
     byte[] b=Base64.getDecoder().decode(args[0]);
     for(int n=1;n<=b.length;n++){
@@ -55,6 +80,6 @@ public class AcarsSmoke{
       for(int i=0;i<b.length;i+=n)list.addAll(s.append(Arrays.copyOfRange(b,i,Math.min(i+n,b.length))));
       check(list.size()==1 && list.get(0).getRaw().equals(text) && list.get(0).getFlight().equals("MU1234") && list.get(0).getRssi()==-87);
     }
-    System.out.println("ACARS Android decoder OK, all notification boundaries, 4 request bodies, Responses + Chat Completions, URL validation");
+    System.out.println("ACARS Android decoder OK, aircraft and radar matching, all notification boundaries, 4 request bodies, Responses + Chat Completions, URL validation");
  }
 }
