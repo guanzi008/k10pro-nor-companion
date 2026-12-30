@@ -4,7 +4,7 @@
 
 网页只有一台 UV-K10 Pro。打开时自动进入仿真，选择 **USB 真机** 或 **蓝牙真机** 后，屏幕显示手台返回的 128 × 64 点阵，键盘操作交给手台处理。
 
-Android 0.7.9 使用顶部九个标签。底部日志可以展开、复制或清空。镜像、收音、信道和电台设置沿用本项目的工作台协议。安装器自动读取 [k10.mm.md](https://k10.mm.md/) 的固件和应用目录。原生电台功能基于 [K10 BLE Plus](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)。
+Android 0.7.10 使用顶部九个标签。底部日志可以展开、复制或清空。镜像、收音、信道和电台设置沿用本项目的工作台协议。安装器自动读取 [k10.mm.md](https://k10.mm.md/) 的固件和应用目录。原生电台功能基于 [K10 BLE Plus](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)。
 
 | 页面 | 操作 |
 | --- | --- |
@@ -105,6 +105,33 @@ python3 -m http.server 8080 --directory web
 
 构建需要稳定版 Rust 的 `wasm32-unknown-unknown` 目标和 Farad 仓库指定的 Nightly 工具链及 LLVM 工具。网页部署保存与该版本 Farad fork 对应的模拟用应用映像。
 
+## Android 0.7.10
+
+### 选用 AI 服务和模型
+
+从「设置 → ACARS 报文解析 → AI 服务与模型」进入，或在「ACARS → AI 设置」打开同一个界面。
+
+1. 选择服务商。输入 API Key 或使用 OpenRouter 浏览器授权。已有密钥时，留空继续使用。选择兼容接口时请填 HTTPS 根地址，包含服务商要求的版本路径，例如 `https://example.com/v1`，无需追加 `/models`、`/responses` 或 `/chat/completions`。
+2. 点「获取模型」。获取只提交该接口所需的身份凭据，不会上传报文或试发推理请求。可以先用未保存的密钥获取。列表支持按名称和 ID 搜索。关闭「文本候选」可查看其他模型。模型出现在列表里不代表它支持当前请求格式，具体权限和费用以服务商为准。
+3. 点选模型，再点「保存」。接口不支持列举或密钥无权读取列表时，可手填模型 ID。服务商和已保存的模型重启后保留。换自定义地址需重新输入密钥。
+4. 在 ACARS 页面选一条接收记录或粘贴原文。本地译读和单位推测无需联网。点「AI 解析这条报文」并确认，才会把已选原文和这条报文的本地分析发给所选模型。
+
+| 服务 | 获取模型 | 报文解析 |
+| --- | --- | --- |
+| [OpenAI](https://developers.openai.com/api/reference/resources/models/methods/list) | `GET /v1/models`，支持按游标翻页 | Responses |
+| [DeepSeek](https://api-docs.deepseek.com/api/list-models/) | `GET /models` | Chat Completions |
+| [OpenRouter](https://openrouter.ai/docs/api_reference/models) | `GET /api/v1/models/user`，按账号权限筛选 | Chat Completions |
+| 兼容接口 | 根地址追加 `/models` | 可选 Chat Completions 或 Responses |
+
+### 单位推测
+
+内置 ACARS 规则先区分报文布局，再检查单位和数量级。参考 [Airframes 的 11 号位置报](https://github.com/airframesio/acars-decoder-typescript/blob/master/lib/plugins/Label_11_POS.ts)和[川航 14 号位置报](https://github.com/airframesio/acars-decoder-typescript/blob/master/lib/plugins/Label_14_PPR.ts)。两者的 ALT 分别表示英尺和高度层。无法确认倍率时会单列「单位推测」，保留原文。示例中的 FOB 015839 若为千克，等于 15.839 吨，若为磅，约为 7.184 吨。
+
+- 同报总重与无燃油重量明确且均为单值时，尝试用两者之差核对余油。起飞重量不能替代当前总重。
+- 同报有马赫数和静温时，可以用估算的真空速比较可能的速度单位。地速、真空速与指示空速保持分开。
+- 没有密度就保留体积，续块不做额外单位推测。常识推测不能替代航司的字段说明。
+- 在「设置」中可以关闭「单位推测」。关闭后不附加单位候选，AI 也会收到禁用推测的要求。
+
 ## Android 0.7.9
 
 升级中文 8.01.53 主固件到协议 20 或 21，正常开机后通过 USB 连接槽位页补齐运行库，安装 ACARS RX 10。结束收音并断开 USB，进入 ACARS 打开接收，然后用顶部蓝牙连接手台。手台长按 8 打开应用，选择 ACARS RX，按 MENU 进入和开始，按 7 看见 BT。返回镜像前先在手台按 EXIT。接收模式复用顶部连接，跳过控制握手和轮询。断开重连会丢弃残留的半帧。
@@ -113,7 +140,7 @@ python3 -m http.server 8080 --directory web
 
 本地译读直接加载安装包中的 `acars.mjs` 和 `airports.mjs`，无网络权限的独立网页环境，不接入 USB 桥。切换记录或粘贴原文时可离线译读。记录保存在内存中。手台原始报文可能含航班、位置和机组信息。
 
-选择「AI 设置」配置 [OpenAI](https://developers.openai.com/api/docs/quickstart)、[DeepSeek](https://api-docs.deepseek.com/) 或 HTTPS 兼容接口。OpenAI 使用 Responses，其他服务使用 Chat Completions。兼容接口填写包含版本号的根地址，切换主机必须重新输入密钥。密钥由 Android Keystore 加密保存。模型可编辑。每次确认仅发送选中原文，服务商可能计费。AI 结果需与本地译读和原始内容核对。
+选择「AI 设置」配置 [OpenAI](https://developers.openai.com/api/docs/quickstart)、[DeepSeek](https://api-docs.deepseek.com/) 或 HTTPS 兼容接口。OpenAI 使用 Responses，DeepSeek 和 OpenRouter 使用 Chat Completions。兼容接口可切换两种格式。兼容接口填写包含版本号的根地址，切换主机必须重新输入密钥。密钥由 Android Keystore 加密保存。模型可编辑。每次确认仅发送选中的报文和它的本地译读、单位候选，服务商可能计费。AI 结果需与本地译读和原始内容核对。
 
 账号模式选择 [OpenRouter 登录授权](https://openrouter.ai/docs/guides/overview/auth/oauth)。浏览器登录后复制一次性授权码回 App，点「完成授权」。授权使用 PKCE S256，10 分钟内完成。应用不读取网页密码或 Cookie。「移除本机密钥」只删除本机副本，需要撤销授权时在服务商后台操作。
 
