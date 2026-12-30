@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {run,connect,disconnect,connected,slots,installer,helperInfo} from './app.mjs?v=sync110';
+import {run,connect,disconnect,connected,slots,installer,helperInfo} from './app.mjs?v=sync111';
 const $=id=>document.getElementById(id);
 const host=window.K10Installer;
 const make=(tag,text,cls)=>{
@@ -71,7 +71,7 @@ function sync(){
   }
   title.textContent=active?'手台应用槽 · '+labels.filter(Boolean).length+' / 16':'应用与资源';
   link.textContent=active?'点亮的槽位可查看已装应用。长按手台 8 键打开应用列表。':'';
-  host.link(active,active && [15,17,19].includes(installer.version) && installer.resourcesReady && !installer.workbenchConflict);
+  host.link(active,active && [15,17,19,21].includes(installer.version) && installer.resourcesReady && !installer.workbenchConflict);
 }
 new MutationObserver(sync).observe($('inventory'),{attributes:true,childList:true,subtree:true});
 const messages=new MutationObserver(entries=>{
