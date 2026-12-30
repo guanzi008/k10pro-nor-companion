@@ -146,7 +146,7 @@ class RadioTransportTest {
                         assertEquals(2,port.recovered)
                         val info = request(K10Protocol.packFrame(0x4b80, byteArrayOf(-1,0,1,0)))
                         assertEquals(16, info.size)
-                        assertEquals(17, info[5].toInt())
+                        assertEquals(19, info[5].toInt())
                         val slots=InstallerPort(1,null,false){request(it)}
                         for(index in 0 until 16){
                             val tag=byteArrayOf(0,index.toByte(),(index+2).toByte(),0)

@@ -1119,7 +1119,7 @@ class K10BleManager(private val context: Context) {
             if (isUsb && rep.body[16].toInt() == 0) {
                 val request = K10Protocol.packFrame(0x4b80, byteArrayOf(-1,0,1,0))
                 val info = sendCommand(request, 0x4b81).body
-                check(info.size == 16 && (info[5].toInt() == 15 || info[5].toInt() == 17) &&
+                check(info.size == 16 && (info[5].toInt() == 15 || info[5].toInt() == 17 || info[5].toInt() == 19) &&
                     info.take(8) == listOf<Byte>(-1,0,1,0,0,info[5],16,0)) {
                     "USB 需要 8.01.53 工作台固件"
                 }
