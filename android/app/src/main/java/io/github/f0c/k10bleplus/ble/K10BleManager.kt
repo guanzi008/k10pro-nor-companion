@@ -3,6 +3,7 @@ package io.github.f0c.k10bleplus.ble
 import android.annotation.SuppressLint
 import io.github.f0c.k10bleplus.acars.*
 import io.github.f0c.k10bleplus.protocol.Mirror
+import io.github.f0c.k10bleplus.protocol.TuneRejected
 import android.app.PendingIntent
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -694,6 +695,7 @@ class K10BleManager(private val context: Context) {
         usb = null
         usbPanel = false
         enhanced = false
+        taggedStatus = false
         compactAudio = false
         delivery.resetLink()
         usbHeartbeat?.cancel()
@@ -1354,15 +1356,24 @@ class K10BleManager(private val context: Context) {
         return checkNotNull(Stock53.frequencies(reply.body)) { "手台频率数据无效" }
     }
 
-    suspend fun readLiveStatus(initial: Boolean = false): Stock53.LiveStatus {
+    private var statusSequence = 0
+    private var taggedStatus = false
+
+    suspend fun readLiveStatus(initial: Boolean = false, tuning: Boolean = false): Stock53.LiveStatus {
         checkAccess()
-        val rep = sendCommand(K10Protocol.packFrame(Stock53.CMD_STATUS), Stock53.CMD_STATUS + 1,
-            if (initial || workbenchReady) 1900L else 1200L, retryInitialStatus = initial)
+        val request = if (!initial && taggedStatus) {
+            statusSequence = statusSequence % 127 + 1
+            Stock53.statusRequest(statusSequence, tuning)
+        } else K10Protocol.packFrame(Stock53.CMD_STATUS)
+        val rep = sendCommand(request, Stock53.CMD_STATUS + 1,
+            if (tuning) 850L else if (initial || workbenchReady) 1900L else 1200L,
+            retryInitialStatus = initial)
         val status = checkNotNull(Stock53.liveStatus(rep.body)) { "工作台实时状态格式不符" }
         check(status.sides.any { !it.isEmpty }) { "手台还没有返回 A/B 频率" }
         if (!workbenchReady) log("工作台实时状态已同步 · A/B 收发频率、电量和信号")
         if (lastStockStatus?.reportMode != status.reportMode) reports.reset()
         enhanced = rep.body[95].toInt() == 0x38
+        taggedStatus = enhanced && rep.body[3].toInt() and Stock53.STATUS_TAGS != 0
         compactAudio = enhanced && !isUsb && rep.body[58].toInt() == 0x40 && _mtuSize.value >= 241
         if (isUsb && enhanced && usbHeartbeat == null) {
             val port = usb
@@ -1463,7 +1474,7 @@ class K10BleManager(private val context: Context) {
         val rep = sendCommand(frame, K10Protocol.REP_LIVE_TUNE, 1200L, allowed = allowed)
         check(rep.body.size == 2) { "调频回复长度不符" }
         val st = rep.body[0].toInt() and 0xFF
-        check(st == 0) { Stock53.commandError(st) }
+        if (st != 0) throw TuneRejected(st, Stock53.commandError(st))
     }
 
     private suspend fun renewSilently() {

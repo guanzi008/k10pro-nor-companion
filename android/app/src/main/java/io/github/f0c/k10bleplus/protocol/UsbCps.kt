@@ -95,6 +95,11 @@ internal fun matchesReply(request: ByteArray, expected: Int, reply: K10Protocol.
         K10Protocol.REP_READ_FLASH -> data.size >= 8 && data.readU32LE(0) == request.readU32LE(8) &&
             data.readU16LE(4) == request.readU16LE(12) && data.size == 8 + data.readU16LE(4)
         K10Protocol.REP_WRITE_FLASH -> data.size == 4 && data.readU32LE(0) == request.readU32LE(8)
+        Stock53.CMD_STATUS + 1 -> data.size == 96 && when(request.size) {
+            12 -> data[3].toInt() and Stock53.STATUS_TAGS == 0 || data[19].toInt() == 0
+            13 -> data[3].toInt() and Stock53.STATUS_TAGS != 0 && request[8] == data[19]
+            else -> false
+        }
         Stock53.CMD_PANEL + 1 -> data.size >= 4 && data[0] == request[12] && data[1] == request[13]
         else -> true
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 package io.github.f0c.k10bleplus
 
-import io.github.f0c.k10bleplus.protocol.Stock53
+import io.github.f0c.k10bleplus.protocol.*
 import io.github.f0c.k10bleplus.sat.DopplerControl
 import io.github.f0c.k10bleplus.store.LiveTuner
 import io.github.f0c.k10bleplus.store.LiveTuner.Target
@@ -32,13 +32,14 @@ class LiveTunerTest {
         var lost = 0
         var beats = 0
         var reads = 0
+        var released = false
         val tuner = LiveTuner(this, { t, allowed ->
             assertTrue(allowed())
             writes.add(t)
             if (writes.size == 1) { first.complete(Unit); ack.await() }
             else error("07D1 lost")
         }, {
-            if (++reads == 1) snapshot(initial, false) else snapshot(writes.last())
+            if (++reads == 1 || released) snapshot(initial, false) else snapshot(writes.last())
         }, {
             if (++beats == 1) error("one timeout")
             true
@@ -62,6 +63,7 @@ class LiveTunerTest {
         repeat(8) { ticks.send(Unit); yield() }
         assertEquals(8, beats)
         assertEquals(writes.last(), tuner.confirmed.value)
+        released = true
         tuner.accept(snapshot(initial,false), tuner.revision)
         assertEquals(1, lost)
         assertFalse(tuner.active)
@@ -103,6 +105,7 @@ class LiveTunerTest {
         assertFalse(done.await())
         assertTrue(tuner.active)
         assertNull(tuner.confirmed.value)
+        assertEquals(target,tuner.unverified.value)
         tuner.accept(snapshot(target), tuner.revision)
         assertEquals(target, tuner.confirmed.value)
         val mismatch = CompletableDeferred<Boolean>()
@@ -143,5 +146,72 @@ class LiveTunerTest {
         gate.reset()
         assertFalse(gate.finish(next, true))
         assertNotNull(gate.begin(target.hz + 250, 250, 4101))
+    }
+    @Test fun lateRepliesDoNotMatchNextQuery() {
+        val first=Stock53.statusRequest(1,true)
+        val next=Stock53.statusRequest(2,true)
+        val reply=ByteArray(96)
+        reply[3]=0x20
+        reply[19]=first[8]
+        val cmd=Stock53.CMD_STATUS+1
+        val decoded=K10Protocol.DecodedFrame(cmd,96,reply,reply)
+        assertTrue(matchesReply(first,cmd,decoded))
+        assertFalse(matchesReply(next,cmd,decoded))
+        assertFalse(matchesReply(K10Protocol.packFrame(Stock53.CMD_STATUS),cmd,decoded))
+        reply[3]=0
+        assertTrue(matchesReply(K10Protocol.packFrame(Stock53.CMD_STATUS),cmd,decoded))
+        assertFalse(matchesReply(first,cmd,decoded))
+    }
+
+    @Test fun audioTruncationDoesNotObscureShortAcks() {
+        for (n in listOf(165,229)) {
+            val audio=K10Protocol.packFrame(K10Protocol.IND_ADPCM,ByteArray(n){17})
+            for(cmd in listOf(K10Protocol.REP_LIVE_TUNE, K10Protocol.REP_RELOAD_CFG, Stock53.CMD_KEEP_TUNE+1)){
+                val ack=K10Protocol.packFrame(cmd,ByteArray(2))
+                for(cut in 1 until audio.size) {
+                    val parser=K10Protocol.StreamParser(true)
+                    assertTrue(parser.append(audio.copyOf(cut)).isEmpty())
+                    assertEquals("cut $cut of $n",cmd,parser.append(ack).singleOrNull()?.cmd)
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 5000) fun explicitBusyCanRetryOnceButStalePollCannotRelease() = runBlocking {
+        var writes=0
+        var lost=0
+        var actual=snapshot(initial,false)
+        val shown=mutableListOf<Stock53.LiveStatus>()
+        val tuner=LiveTuner(this,{t,_->
+            if (++writes==1) throw TuneRejected(2,"busy")
+            actual=snapshot(t)
+        },{actual},{true},shown::add,{lost++},{},{ if(it==1000L)awaitCancellation() })
+        val ok=CompletableDeferred<Boolean>()
+        tuner.request(target){ok.complete(it)}
+        assertTrue(ok.await())
+        assertEquals(2,writes)
+        assertFalse(tuner.accept(snapshot(initial,false),tuner.revision))
+        assertEquals(target,tuner.confirmed.value)
+        assertTrue(shown.all{target.matches(it)})
+        assertEquals(0,lost)
+        actual=snapshot(initial,false)
+        tuner.accept(actual,tuner.revision)
+        assertFalse(tuner.active)
+        assertEquals(1,lost)
+    }
+
+    @Test(timeout = 5000) fun noRetryAfterRestoreDuringBusy() = runBlocking {
+        val retry=CompletableDeferred<Unit>()
+        val continueWrite=CompletableDeferred<Unit>()
+        var writes=0
+        val tuner=LiveTuner(this,{_,_->writes++;throw TuneRejected(2,"busy")},
+            {snapshot(initial,false)},{true},{},{},{},{retry.complete(Unit);continueWrite.await()})
+        tuner.request(target)
+        retry.await()
+        tuner.restore {}
+        continueWrite.complete(Unit)
+        yield()
+        assertEquals(1,writes)
+        assertFalse(tuner.active)
     }
 }

@@ -229,6 +229,8 @@ class RadioTransportTest {
                         fun cmd(op: Int, vararg data: Byte) = K10Protocol.packFrame(op, data)
                         val status = request(cmd(0x07b0))
                         assertEquals(0x38, status[95].toInt())
+                        assertEquals(32, status[3].toInt() and 32)
+                        assertEquals(129, request(Stock53.statusRequest(1,true))[19].toInt() and 255)
                         assertNotNull(Stock53.liveStatus(status)?.gauge)
                         assertNotNull(Stock53.liveStatus(status)?.gps)
                         port.inject("aprs-rx")

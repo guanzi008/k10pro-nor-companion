@@ -281,7 +281,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         write = { t, allowed ->
             ble.liveTune(t.hz, t.tone, t.side, t.mod, t.bandwidth, t.squelch, allowed)
         },
-        read = { ble.readLiveStatus() }, keep = { ble.keepTune() },
+        read = { ble.readLiveStatus(tuning = true) }, keep = { ble.keepTune() },
         apply = ::applyLiveStatus, lost = ::onRadioTakeover,
         report = { _statusBanner.value = it }
     )
@@ -405,7 +405,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun loadAprs(){
         if(!ble.canReadStock || profileJob?.isActive==true)return
-        if(ble.usingSlots || audio.wanted.value || !mirror.permitsRelay || txJob?.isActive==true || _isBusy.value){
+        if(tuner.active || tracker.tracking.value || ble.usingSlots || audio.wanted.value || !mirror.permitsRelay || txJob?.isActive==true || _isBusy.value){
             _rfNote.value="请先结束收音或等待镜像退出，再读配置"
             return
         }
@@ -842,7 +842,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 var tries=0
                 while(owner==connectionGeneration && ble.canReadStock && rfConfig.value==null &&
                     prefs.getBoolean("full_aprs",false) && tries<3){
-                    if(!liveReady.value || !mirror.permitsRelay || audio.wanted.value || ble.usingSlots || isBusy.value){
+                    if(!liveReady.value || tuner.active || tracker.tracking.value || !mirror.permitsRelay || audio.wanted.value || ble.usingSlots || isBusy.value){
                         delay(500)
                         continue
                     }
@@ -1117,10 +1117,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         try {
             if (_liveReady.value || manual || android.os.SystemClock.elapsedRealtime() >= nextLiveProbe) {
                 try {
-                    val status = ble.readLiveStatus()
+                    val status = ble.readLiveStatus(tuning = tuner.active)
                     if (generation != connectionGeneration || revision != tuner.revision || !ble.canReadStock) return
                     val recovered = !_liveReady.value
-                    tuner.accept(status, revision)
+                    if (!tuner.accept(status, revision)) return
                     // A short control reply can get lost even though a
                     // subsequent 07B1 confirms that the radio started audio.
                     if (audio.wanted.value) {

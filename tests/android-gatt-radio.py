@@ -522,6 +522,9 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
 async def serve(radio, board, incoming, notify, payload, missing_hello, missing_status, saved_only, audio, outage, retune, drop_long, drop_audio_ack):
     count = 0
     tuned = False
+    old_status = None
+    dropped_reads = 0
+    echoed = 0
     until = None
     recovering = False
     drop_stop = options.drop_stop_ack
@@ -549,6 +552,8 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
             reply = (await board.stdout.readline()).strip()
         if not reply:
             raise RuntimeError("ARM fixture stopped during BLE communication")
+        if options.tune_loss and not tuned and reply.startswith(b"abcd6400b107"):
+            old_status = bytes.fromhex(reply.decode())[:108]
         if retune and reply.startswith(b"abcd0600d107"):
             assert 0 < count < AUDIO_FRAMES and reply[16:18] == b"00", (count,reply)
             # The newly selected carrier opens squelch again. Preserve the
@@ -561,8 +566,23 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
                     reply += follow
             tuned = True
             print("ARM acknowledged tune during audio at frame",count,flush=True)
+            if options.tune_loss:
+                # Lose the Tune ACK only. Preserve close/open audio events.
+                assert old_status is not None
+                reply = reply[28:] or b"-"
+                print("Lost Tune ACK, keeping following carrier events",flush=True)
         if tuned and reply.startswith(b"abcd6400b107"):
             assert int.from_bytes(bytes.fromhex(reply[80:88].decode()),"little")==43501250
+            if options.tune_loss:
+                current = bytes.fromhex(reply.decode())[:108]
+                assert current[27] & 128 and current[27] != old_status[27]
+                if dropped_reads < 2:
+                    dropped_reads += 1
+                    for start in range(0,len(old_status),payload):
+                        await radio.notify_subscriber(link,notify,old_status[start:start+payload])
+                    print("Replaced tagged read with delayed pre-tune status",dropped_reads,flush=True)
+                    continue
+                echoed += 1
             print("Confirmed 435.01250 MHz from live ARM status",flush=True)
         if reply.startswith(b"abcd1800d907") and (not options.mirror or request[28:30]!="ff"):
             board.stdin.write(b"wait-side\n")
@@ -660,6 +680,7 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
                 asyncio.get_running_loop().call_at(when, incoming.put_nowait, (op, link))
             elif request == "audio-close":
                 assert not retune or tuned
+                if options.tune_loss: assert dropped_reads==2 and echoed>=2
                 print("Delivered",count,"ARM frames over GATT",flush=True)
                 finished.set()
 
@@ -796,6 +817,7 @@ if __name__ == "__main__":
     parser.add_argument("--shots",type=Path)
     parser.add_argument("--preinstalled", action="store_true")
     parser.add_argument("--retune", action="store_true")
+    parser.add_argument("--tune-loss", action="store_true", help="lose tune ACK and substitute two stale status replies during --retune")
     parser.add_argument("--outage", action="store_true")
     parser.add_argument("--drop-first-hello", action="store_true")
     parser.add_argument("--drop-first-status", dest="drop_status", action="store_const", const=1, default=0)
@@ -826,6 +848,8 @@ if __name__ == "__main__":
         ROBOT = options.robot36.read_bytes()
         AUDIO_FRAMES = 930 if options.drop_long else 532
         assert len(ROBOT)==AUDIO_FRAMES*(177 if options.drop_long else 241)
+    if options.tune_loss and not options.retune:
+        parser.error("--tune-loss requires --retune")
     if options.retune and not options.audio:
         parser.error("--retune requires --audio")
     if options.stall_audio_poll and not options.audio:

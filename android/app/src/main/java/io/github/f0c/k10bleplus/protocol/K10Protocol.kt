@@ -138,6 +138,7 @@ object K10Protocol {
             if (!bleAudio || buffer.size < 4) return
             val length = buffer.readU16LE(2)
             val match = when (cmd) {
+                REP_LIVE_TUNE, REP_RELOAD_CFG, Stock53.CMD_KEEP_TUNE + 1 -> length == 6
                 Stock53.CMD_STATUS + 1 -> length == 100
                 Stock53.CMD_PANEL + 1 -> length == 24 || length == 40 || length == 136
                 else -> false
@@ -220,6 +221,7 @@ object K10Protocol {
                     data.readU16LE(end+2) != 0xbadc) continue
                 val known = when (data.readU16LE(start+4)) {
                     REP_AUDIO, IND_AUDIO_STATUS -> length == 16
+                    REP_LIVE_TUNE, REP_RELOAD_CFG, Stock53.CMD_KEEP_TUNE+1 -> length == 6
                     Stock53.CMD_STATUS+1 -> length == 100
                     Stock53.CMD_FREQUENCIES+1 -> length == 12
                     Stock53.CMD_PANEL+1 -> when (length) {

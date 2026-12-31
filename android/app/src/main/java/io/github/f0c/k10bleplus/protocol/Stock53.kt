@@ -18,6 +18,12 @@ object Stock53 {
     const val BAND_HEADER = 0x19000L
     const val CMD_PANEL = 0x07D8
     const val CMD_STATUS = 0x07B0
+    const val STATUS_TAGS = 0x20
+    fun statusRequest(sequence: Int, renew: Boolean): ByteArray {
+        val id = (sequence and 0x7f) or (if (renew) 0x80 else 0)
+        require(id != 0)
+        return K10Protocol.packFrame(CMD_STATUS,byteArrayOf(id.toByte()))
+    }
     const val CMD_FREQUENCIES = 0x07DA
     const val CMD_KEEP_TUNE = 0x07B4
     const val CMD_SHORTWAVE = 0x07D6
@@ -360,3 +366,6 @@ object Stock53 {
         else -> "手台返回错误 $code"
     }
 }
+
+/** Explicit negative Tune reply. Link errors never qualify for a retry. */
+internal class TuneRejected(val status: Int, message: String) : IllegalStateException(message)

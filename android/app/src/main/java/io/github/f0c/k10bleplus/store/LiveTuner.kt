@@ -2,6 +2,7 @@
 package io.github.f0c.k10bleplus.store
 
 import io.github.f0c.k10bleplus.protocol.Stock53
+import io.github.f0c.k10bleplus.protocol.TuneRejected
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +41,10 @@ internal class LiveTuner(
     private val _confirmed = MutableStateFlow<Target?>(null)
     val pending = _pending.asStateFlow()
     val confirmed = _confirmed.asStateFlow()
+    // A write may already have taken effect when both status replies are
+    // lost. Keep its step base distinct from the last observed frequency.
+    private val _unverified = MutableStateFlow<Target?>(null)
+    val unverified = _unverified.asStateFlow()
     val active get() = pending.value != null || held != null || restoring
     val satellite get() = (pending.value ?: held)?.satellite == true
     var revision = 0L
@@ -96,22 +101,50 @@ internal class LiveTuner(
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { return false }
             if (token != revision) return false
-            if (current.control != 1 || current.activeSide != previous.side ||
-                current.receiveSide != previous.side) {
+            if (!previous.matches(current)) {
                 release()
                 apply(current)
                 return false
             }
         }
         var failure: String? = null
-        try {
-            write(target) { token == revision }
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { failure = e.message ?: "未收到调频回执" }
+        for (attempt in 0..1) {
+            if (token != revision) return false
+            try {
+                write(target) { token == revision }
+                break
+            } catch (e: CancellationException) { throw e }
+            catch (e: TuneRejected) {
+                // Only retry an explicit BUSY. Never repeat an ambiguous
+                // write, nor reclaim control after a local release.
+                if (e.status != 2 || attempt != 0 || token != revision) {
+                    if (token == revision) report(e.message ?: "手台未接受调频")
+                    return false
+                }
+                pause(160)
+                if (token != revision) return false
+                val state = try { read() }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { null }
+                if (token != revision) return false
+                if (state == null || (previous == null && state.control != 0) ||
+                    (previous != null && !previous.matches(state))) {
+                    if (state != null && previous != null && state.control != 1) {
+                        release()
+                        apply(state)
+                    } else report("手台忙，未重复调频")
+                    return false
+                }
+            } catch (e: Exception) {
+                failure = e.message ?: "未收到调频回执"
+                break
+            }
+        }
         if (token != revision) return false
         // A lost 07D1 does not mean 07D0 was ignored. Check RAM before
         // deciding what happened. Never retransmit a stale frequency.
         held = target
+        _unverified.value = target
         startHeartbeat()
         var status: Stock53.LiveStatus? = null
         for (attempt in 0..1) {
@@ -122,7 +155,7 @@ internal class LiveTuner(
             catch (_: Exception) { status = null; continue }
             if (token != revision) return false
             if (target.matches(status)) {
-                _confirmed.value = target
+                confirm(target)
                 apply(status)
                 return true
             }
@@ -136,7 +169,7 @@ internal class LiveTuner(
         } else {
             if (previous?.matches(status) == true) {
                 held = previous
-                _confirmed.value = previous
+                confirm(previous)
             } else {
                 clearLease()
                 if (previous != null || failure == null) lost()
@@ -147,12 +180,29 @@ internal class LiveTuner(
         return false
     }
 
-    fun accept(status: Stock53.LiveStatus, token: Long) {
-        if (token != revision || pending.value != null || restoring) return
-        held?.let {
-            if (it.matches(status)) _confirmed.value = it else release()
+    private fun confirm(target: Target) {
+        _confirmed.value = target
+        _unverified.value = null
+    }
+
+    // An out-of-order old 07B1 must not kill the heartbeat. Older firmware
+    // has no sequence field, so verify an unexpected release with a fresh read.
+    suspend fun accept(status: Stock53.LiveStatus, token: Long): Boolean {
+        fun current() = token == revision && pending.value == null && !restoring
+        if (!current()) return false
+        val target = held
+        if (target != null && !target.matches(status)) {
+            val fresh = try { read() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { return false }
+            if (!current() || held !== target) return false
+            if (target.matches(fresh)) confirm(target) else release()
+            apply(fresh)
+            return false // the caller must not use stale audio flags
         }
+        if (target != null) confirm(target)
         apply(status)
+        return true
     }
 
     private fun release() {
@@ -165,6 +215,7 @@ internal class LiveTuner(
         heartbeat?.cancel()
         heartbeat = null
         held = null
+        _unverified.value = null
         _confirmed.value = null
         missed = 0
     }

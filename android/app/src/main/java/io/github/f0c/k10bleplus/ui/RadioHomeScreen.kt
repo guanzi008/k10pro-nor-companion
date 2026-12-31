@@ -156,13 +156,14 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
     val tracking by vm.tracker.tracking.collectAsState()
     val pending by vm.tuner.pending.collectAsState()
     val confirmed by vm.tuner.confirmed.collectAsState()
+    val unverified by vm.tuner.unverified.collectAsState()
     val canTune = ready && !isBusy && switching == null && !tracking
     var draft by remember(tuneSide, bleState.isConnected, tracking) { mutableStateOf<String?>(null) }
-    val target = pending ?: confirmed
+    val target = pending ?: unverified ?: confirmed
     val shownMHz = target?.takeIf { it.side == selectedSide }?.hz?.div(1e6) ?: currentTune
     val freqInput = draft ?: shownMHz?.let { String.format(Locale.US, "%.5f", it) }.orEmpty()
     fun stepBase(): Double? {
-        val latest = vm.tuner.pending.value ?: vm.tuner.confirmed.value
+        val latest = vm.tuner.pending.value ?: vm.tuner.unverified.value ?: vm.tuner.confirmed.value
         return draft?.toDoubleOrNull() ?: latest?.takeIf { it.side == selectedSide }?.hz?.div(1e6) ?: currentTune
     }
     var stepKHz by remember { mutableDoubleStateOf(12.5) }
@@ -287,7 +288,7 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                         val rssi = if (side == 0) rssiA else rssiB
                         VfoBandRow(tag, settings.mainVfoB == (side == 1), if (side == 0) vfoA else vfoB,
                             rssi, vm.sMeterFromDbm(rssi), stepLabel, switching == side,
-                            (ready || (bleState.isUsb && vm.ble.usbPanel && vfoA != null)) && switching == null && !isBusy && !tracking && pending == null && confirmed == null) {
+                            (ready || (bleState.isUsb && vm.ble.usbPanel && vfoA != null)) && switching == null && !isBusy && !tracking && target == null) {
                             tuneSide = 255
                             vm.selectSide(side)
                         }
@@ -391,9 +392,10 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                             }
                         }
                         // Keep the step keys stationary as confirmation changes.
-                        if (tracking || pending != null || confirmed != null) {
+                        if (tracking || target != null) {
                             val text = when {
                                 pending != null -> "正在核对接收频率…"
+                                unverified != null -> "目标频率尚未确认，等待读回"
                                 confirmed == null -> "多普勒跟踪 · 等待过境或手台确认"
                                 else -> confirmed?.let {
                                     val source = if (tracking) "多普勒跟踪" else "临时接收"

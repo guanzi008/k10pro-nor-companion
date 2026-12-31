@@ -104,7 +104,12 @@ class Stock53ArmTest {
                                 val reply = command(K10Protocol.makeLiveTune(t.hz, vfo=t.side), K10Protocol.REP_LIVE_TUNE)
                                 assertEquals(0,reply[0].toInt())
                                 if (++commands == 1) error("lost ACK")
-                            }, { status() }, {
+                            }, {
+                                val tag=Stock53.statusRequest(commands+1,true)
+                                val refreshed=command(tag,Stock53.CMD_STATUS+1)
+                                assertEquals(tag[8],refreshed[19])
+                                Stock53.liveStatus(refreshed)!!
+                            }, {
                                 val keep = K10Protocol.packFrame(Stock53.CMD_KEEP_TUNE, byteArrayOf(1))
                                 assertTrue(exchange(keep.joinToString("") { "%02x".format(it) }).isEmpty())
                                 beats++
