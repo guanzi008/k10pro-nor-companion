@@ -277,6 +277,7 @@ export class RadioSession {
     const reply = await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS + 1, undefined, { optional: true });
     if (!reply) return null;
     const status = parseLiveStatus(reply.payload);
+    this.taggedStatus = !!(reply.payload[3] & 32) && reply.payload[95] === 0x38;
     this.canPauseReport = status.canPauseReport;
     this.longAudio = status.longAudio && this.canPauseReport && this.transport.kind==='ble' && this.transport.payloadSize>=241;
     this.live = true;
@@ -320,10 +321,9 @@ export class RadioSession {
     return state;
   }
 
-  async liveStatus() {
+  async liveStatus(tuning=false) {
     this.requireLive();
-    const reply = await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS + 1, undefined,
-      {optional: true, replyMs: 1800});
+    const reply = await this.run(()=>this.statusQuery(tuning, tuning ? 900 : 1800));
     if (!reply) throw new ProtocolError('手台未返回实时状态，稍后重试', 'TIMEOUT');
     const state = parseLiveStatus(reply.payload);
     if (!state.audio) this.audioActive = false;
@@ -340,16 +340,41 @@ export class RadioSession {
     return this.completeNames(state,reply.payload);
   }
 
-  async tune(options) {
+  // Each status response echoes the sequence. The high bit requests
+  // renewal only for a receiver already held by this transport.
+  statusQuery(renew, replyMs=950) {
+    this.statusId = (this.statusId || 0) % 127 + 1;
+    const id = this.taggedStatus ? this.statusId | (renew ? 128 : 0) : 0;
+    return this.exchange(encodeMessage(LIVE.STATUS, id ? Uint8Array.of(id) : new Uint8Array()),
+      LIVE.STATUS+1, body=>body.length===96 && body[0]===1 &&
+        (id ? !!(body[3]&32) && body[19]===id : !(body[3]&32) || body[19]===0),
+      {optional:true,replyMs});
+  }
+
+  async tune(options, current=()=>true, previous=null) {
     this.requireLive();
-    const ack = await this.request(buildTune(options), LIVE.TUNE + 1, undefined, {optional:true,replyMs:1200});
-    if (ack) checkLiveAck(ack);
-    // A delayed 07D1 never identifies a frequency. Read the actual selected
-    // receiver, including after an ACK timeout, without replaying the write.
+    const body = buildTune(options);
+    const valid = (retry=false) => {
+      if (!current(retry)) throw new ProtocolError('调频请求已取消', 'CANCELLED');
+    };
+    for (let attempt=0; attempt<2; attempt++) {
+      const ack = await this.run(() => {
+        valid(attempt>0);
+        return this.exchange(body,LIVE.TUNE+1, data=>data.length===2,{optional:true,replyMs:1100});
+      });
+      if (!ack) break; // read back an uncertain write, never replay it
+      if (ack.payload[0]!==2 || attempt) { checkLiveAck(ack); break; }
+      await new Promise(resolve=>setTimeout(resolve,160));
+      valid(true);
+      const state=await this.liveStatus(Boolean(previous));
+      if (previous ? state.control!==1 || state.selected!==previous.side ||
+          state.receiving!==previous.side || state.sides[previous.side].rx!==previous.hz
+          : state.control!==0) checkLiveAck(ack);
+    }
     let state;
     for (let attempt=0; attempt<2; ++attempt) {
-      const reply = await this.request(encodeMessage(LIVE.STATUS), LIVE.STATUS+1,
-        body=>body.length===96 && body[0]===1, {optional:true,replyMs:950});
+      valid();
+      const reply = await this.run(()=>this.statusQuery(true));
       if (!reply) continue;
       state = parseLiveStatus(reply.payload);
       const side = options.side === 255 ? state.selected : options.side;
@@ -359,7 +384,7 @@ export class RadioSession {
             options[key] === 255 || options[key] === state.sides[side][key])) return state;
     }
     if (!state) throw new ProtocolError('调频后未收到实时状态', 'TIMEOUT');
-    throw new ProtocolError('手台未保持目标接收频率', 'TUNE_MISMATCH');
+    throw new ProtocolError('手台未保持目标接收频率', 'TUNE_MISMATCH',{state});
   }
 
   renew() {
