@@ -81,6 +81,51 @@ private fun decodeLocal(raw:String):List<Pair<String,String>>{
 }
 
 @Composable
+private fun AiReading(text: String) {
+    // The inbox prefixes the answer with the provider and model used at send time.
+    val heading=text.substringBefore('\n')
+    val answer=text.substringAfter('\n',text)
+    val sections=remember(answer){AcarsReading.sections(answer)}
+    var original by remember(text){mutableStateOf(false)}
+    val clipboard=LocalClipboardManager.current
+    Block {
+        Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+            Text("AI 解读",Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=18.sp)
+            TextButton({clipboard.setText(AnnotatedString(answer))}){Text("复制译文")}
+            TextButton({original=!original}){Text(if(original)"分组阅读" else "查看原文")}
+        }
+        Text(heading,color=Muted,fontSize=12.sp,lineHeight=18.sp)
+        if(original) SelectionContainer{Text(answer,fontSize=15.sp,lineHeight=24.sp)}
+        else SelectionContainer {
+            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                for((index,section) in sections.withIndex()){
+                    val uncertain=section.title.contains("待") || section.title.contains("推测") ||
+                        section.title.contains("核对") || section.title.contains("不确定")
+                    val tone=if(uncertain)MaterialTheme.colorScheme.tertiary else Accent
+                    if(index>0) HorizontalDivider()
+                    Text(section.title,color=tone,fontSize=15.sp,lineHeight=21.sp,fontWeight=FontWeight.Bold)
+                    for((key,value) in section.lines){
+                        if(key.isEmpty()){
+                            Text(value,fontSize=16.sp,lineHeight=25.sp,
+                                fontWeight=if(index==0)FontWeight.Medium else FontWeight.Normal)
+                        }else if(key.length>9 || value.length>30){
+                            Column(verticalArrangement=Arrangement.spacedBy(3.dp)){
+                                Text(key,color=Muted,fontSize=13.sp,lineHeight=19.sp)
+                                Text(value,fontSize=15.sp,lineHeight=23.sp)
+                            }
+                        }else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                            Text(key,Modifier.weight(.34f),color=Muted,fontSize=14.sp,lineHeight=21.sp)
+                            Text(value,Modifier.weight(.66f),fontSize=15.sp,lineHeight=22.sp,
+                                fontWeight=FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun AcarsScreen(vm:RadioViewModel){
     val box=vm.acars
     val items by box.blocks.collectAsState()
@@ -123,7 +168,7 @@ fun AcarsScreen(vm:RadioViewModel){
         if(analysis.allowInference && evidence!=null)FlightRules.checks(evidence,analysis.fields) else emptyList()
     }
     val scroll=rememberScrollState()
-    val example="2.B12345 111 M01AMU1234POS CAS 270,LAT N 31.413,LON E120.016,ALT 35000,FOB 015839,UTC 235901,PD -125.0,WD -105,WS 075,TAT -36"
+    val example="2.B12345 111 M01AMU1234POS  CAS 270,LAT N 31.413,LON E120.016,ALT 35000,FOB 015839,UTC 235901,PD -125.0,WD -105,WS  075,TAT - 36"
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         Block{
             Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
@@ -139,7 +184,7 @@ fun AcarsScreen(vm:RadioViewModel){
                 Switch(enabled,onCheckedChange=vm::receiveAcars)
             }
             if(hint.isNotEmpty())Text(hint,color=MaterialTheme.colorScheme.error)
-            Text("先打开接收开关，在顶部连接蓝牙。手台打开 ACARS RX 10，按 MENU 开始，按 7 看到 BT。结束时先按 EXIT 退出手台插件。",fontSize=13.sp,color=Muted,lineHeight=20.sp)
+            Text("先打开接收开关，在顶部连接蓝牙。手台打开 ACARS RX，按 MENU 开始，按 7 看到 BT。结束时先按 EXIT 退出手台插件。",fontSize=13.sp,color=Muted,lineHeight=20.sp)
             if(enabled)Text("序号跳过 "+stats.second+" 条  ·  校验异常 "+stats.first+" 条",fontSize=12.sp,color=Muted)
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 FilterChip(!manual,{manual=false;picked=null},label={Text("接收记录")})
@@ -166,7 +211,7 @@ fun AcarsScreen(vm:RadioViewModel){
                 }
             }
             current?.let{Text(String.format(Locale.ROOT,"%.3f MHz · #%d · 修复 %d 位 · %s",it.frequency/100000.0,it.sequence,it.fixed,
-                if(it.raw.last().code==23)"ETB 续块" else "ETX 完整块"),color=Muted,fontSize=13.sp)}
+                if(it.raw.last().code==23)"ETB 报文未完" else "ETX 完整块"),color=Muted,fontSize=13.sp)}
         }else Block{
             Text("等待手台上报",fontWeight=FontWeight.Bold)
             Text("接收记录只保留在本次运行中。也可以粘贴 RAW 报文，离线查看中文译读。",color=Muted)
@@ -219,11 +264,8 @@ fun AcarsScreen(vm:RadioViewModel){
                     Text(if(querying==flightKey)"正在核对飞机资料…" else if(busy)"正在请求…" else if(configured)"AI 解析这条报文" else "配置 AI 解析")
                 }
                 if(note.isNotEmpty())Text(note,color=Muted)
-                result?.takeIf{it.first==analysis}?.let{
-                    Text("AI 解读 · 请对照原文",color=Accent)
-                    SelectionContainer{Text(it.second)}
-                }
             }
+            result?.takeIf{it.first==analysis}?.let{ AiReading(it.second) }
         }
     }
     if(settings)AcarsSettings(box){settings=false}
