@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {run,connect,disconnect,connected,slots,installer,helperInfo} from './app.mjs?v=sync112';
+import {run,connect,disconnect,connected,slots,installer,helperInfo} from './app.mjs?v=sync113';
 const $=id=>document.getElementById(id);
 const host=window.K10Installer;
 const make=(tag,text,cls)=>{
