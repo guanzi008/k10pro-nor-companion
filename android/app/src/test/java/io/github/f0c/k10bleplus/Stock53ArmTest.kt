@@ -6,6 +6,7 @@ import io.github.f0c.k10bleplus.audio.K10AudioStatus
 import io.github.f0c.k10bleplus.protocol.K10AudioReply
 import io.github.f0c.k10bleplus.protocol.K10Protocol
 import io.github.f0c.k10bleplus.protocol.Stock53
+import io.github.f0c.k10bleplus.store.LiveTuner
 import io.github.f0c.k10bleplus.protocol.readCString
 import io.github.f0c.k10bleplus.protocol.readU16LE
 import org.junit.Assert.*
@@ -91,6 +92,40 @@ class Stock53ArmTest {
                         assertEquals(14552500L, compact().sides[1].rxFreq10Hz)
                         assertEquals(0, command(K10Protocol.makeReloadConfig(), K10Protocol.REP_RELOAD_CFG)[0].toInt())
                         assertEquals(initial.sides[1].rxFreq10Hz, status().sides[1].rxFreq10Hz)
+
+                        // Drop the first Tune ACK in the Android client after delivery.
+                        // The Kotlin coordinator must confirm against the actual ARM VFO.
+                        kotlinx.coroutines.runBlocking {
+                            val ticks = kotlinx.coroutines.channels.Channel<Unit>(8)
+                            var commands = 0
+                            var beats = 0
+                            val tuner = LiveTuner(this, { t, allowed ->
+                                assertTrue(allowed())
+                                val reply = command(K10Protocol.makeLiveTune(t.hz, vfo=t.side), K10Protocol.REP_LIVE_TUNE)
+                                assertEquals(0,reply[0].toInt())
+                                if (++commands == 1) error("lost ACK")
+                            }, { status() }, {
+                                val keep = K10Protocol.packFrame(Stock53.CMD_KEEP_TUNE, byteArrayOf(1))
+                                assertTrue(exchange(keep.joinToString("") { "%02x".format(it) }).isEmpty())
+                                beats++
+                                true
+                            }, {}, { fail("unexpected release") }, {}, { if (it == 1000L) ticks.receive() })
+                            for (hz in listOf(145_805_000L,145_804_730L,145_804_450L)) {
+                                val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                                val target = LiveTuner.Target(hz, 1, satellite = true)
+                                tuner.request(target) { done.complete(it) }
+                                assertTrue(done.await())
+                                assertTrue(target.matches(status()))
+                                exchange("ticks 35")
+                                ticks.send(Unit)
+                                kotlinx.coroutines.yield()
+                            }
+                            assertEquals(3,commands)
+                            assertEquals(3,beats)
+                            tuner.restore { command(K10Protocol.makeReloadConfig(), K10Protocol.REP_RELOAD_CFG) }
+                            assertFalse(tuner.active)
+                            assertEquals(initial.sides[1].rxFreq10Hz, status().sides[1].rxFreq10Hz)
+                        }
 
                         val row = Stock53.ChannelRecord(readChannel(), 2)
                         val radioChannel = row.decode(0)

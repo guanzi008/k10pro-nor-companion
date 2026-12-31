@@ -151,7 +151,11 @@ def check_audio(android, start_stream, retune=False):
         except AssertionError:
             android.run("shell","input","swipe","525","1850","525","700","400")
     toggle("Receive Audio", True)
-    android.find("Monitor on Phone Speaker", timeout=12)
+    try:
+        android.find("Monitor on Phone Speaker", timeout=3)
+    except AssertionError:
+        android.run("shell","input","swipe","525","1910","525","1240","460")
+        android.find("Monitor on Phone Speaker", timeout=12)
     toggle("Monitor on Phone Speaker", True)
     if retune:
         # Locate the step button before starting the timed carrier. On short
