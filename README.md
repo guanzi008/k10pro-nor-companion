@@ -4,7 +4,7 @@
 
 网页只有一台 UV-K10 Pro。打开时自动进入仿真，选择 **USB 真机** 或 **蓝牙真机** 后，屏幕显示手台返回的 128 × 64 点阵，键盘操作交给手台处理。
 
-Android 0.7.11 使用顶部九个标签。底部日志可以展开、复制或清空。镜像、收音、信道和电台设置沿用本项目的工作台协议。安装器自动读取 [k10.mm.md](https://k10.mm.md/) 的固件和应用目录。原生电台功能基于 [K10 BLE Plus](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)。
+Android 0.7.12 使用顶部九个标签。底部日志可以展开、复制或清空。镜像、收音、信道和电台设置沿用本项目的工作台协议。安装器自动读取 [k10.mm.md](https://k10.mm.md/) 的固件和应用目录。原生电台功能基于 [K10 BLE Plus](https://github.com/f0c/uv-k10-pro-firmware-custom/releases/tag/v1.3.6)。
 
 | 页面 | 操作 |
 | --- | --- |
@@ -110,6 +110,10 @@ python3 -m http.server 8080 --directory web
 ```
 
 构建需要稳定版 Rust 的 `wasm32-unknown-unknown` 目标和 Farad 仓库指定的 Nightly 工具链及 LLVM 工具。网页部署保存与该版本 Farad fork 对应的模拟用应用映像。
+
+## Android 0.7.12
+
+实时电台在蓝牙和 USB 上独立续期，按手台回读确认频率。连续步进保留最后的目标，切换页面后多普勒跟踪继续运行。使用双守听时请同步更新工作台版主固件和控制资源，见上方「实时调频和多普勒跟踪」。
 
 ## Android 0.7.11
 
