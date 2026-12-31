@@ -30,7 +30,7 @@ class SatelliteTracker(
     private val getAudioPrefs: () -> Triple<Boolean, Boolean, Boolean>, // wanted, record, sstv
     private val applyAudioPrefs: (wanted: Boolean, record: Boolean, sstv: Boolean) -> Unit,
     private val setAudioSatellite: (name: String?, freq10Hz: Long) -> Unit,
-    private val onLiveTune: (rxMHz: Double, quiet: Boolean, squelch: Int?) -> Unit,
+    private val onLiveTune: (hz: Long, squelch: Int?, result: (Boolean) -> Unit) -> Unit,
     private val onReloadConfig: suspend () -> Unit,
     private val onRecomputePasses: () -> Unit
 ) {
@@ -69,8 +69,7 @@ class SatelliteTracker(
     val onlyRunning: StateFlow<Boolean> = _onlyRunning.asStateFlow()
 
     private var target: AmateurSatellite? = null
-    private var lastTuneRxHz: Long = 0L
-    private var lastTuneAtMs: Long = 0L
+    private val doppler = DopplerControl()
     private var passesAtMs: Long = System.currentTimeMillis()
     private var beforePrefs = Triple(false, true, true)
     private var needsRestore = false
@@ -123,9 +122,11 @@ class SatelliteTracker(
 
     fun setTarget(sat: AmateurSatellite) {
         if (_capture.value?.phase == CapturePhase.ACTIVE || target == sat) return
+        if (target?.id != sat.id) {
+            _tracking.value = false
+            restore()
+        }
         target = sat
-        lastTuneRxHz = 0L
-        lastTuneAtMs = 0L
         _notice.value = null
     }
 
@@ -133,25 +134,46 @@ class SatelliteTracker(
         if (_capture.value?.phase == CapturePhase.ACTIVE) return
         if(on && target?.orbitOnly==true)return
         _tracking.value = on
-        lastTuneRxHz = 0L
-        lastTuneAtMs = 0L
-        if (on) tick() else restore()
+        if (on) {
+            doppler.reset()
+            tick()
+        } else restore()
     }
 
-    fun tune(quiet: Boolean = false) {
+    fun tune() {
         if (!isConnected() || isBusy()) return
         val sat = target ?: return
         if (sat.orbitOnly) return
         if (!SatelliteEngine.isCurrent(sat,System.currentTimeMillis())) return
         val (lat, lon, height) = getObserver() ?: return
         val la = SatelliteEngine.lookAngle(sat, System.currentTimeMillis(), lat, lon, height / 1000) ?: return
-        val rx = la.dopplerDownlinkMHz(sat.downlinkMHz)
-        lastTuneRxHz = (rx * 1_000_000.0).roundToLong()
-        lastTuneAtMs = System.currentTimeMillis()
+        schedule(la.dopplerDownlinkMHz(sat.downlinkMHz), 0L)
+    }
+
+    private fun schedule(rx: Double, threshold: Long) {
+        val hz = (rx * 100_000).roundToLong() * 10
+        val attempt = doppler.begin(hz, threshold, android.os.SystemClock.elapsedRealtime()) ?: return
         val openSquelch = _capture.value?.phase == CapturePhase.ACTIVE
         needsRestore = true
-        _notice.value = "${timeFmt.format(Date())}  RX ${String.format(Locale.US, "%.5f", rx)} MHz"
-        onLiveTune(rx, quiet, if (openSquelch) 0 else null)
+        onLiveTune(hz, if (openSquelch) 0 else null) { ok ->
+            if (doppler.finish(attempt, ok)) {
+                _notice.value = if (ok)
+                    "${timeFmt.format(Date())}  RX ${String.format(Locale.US, "%.5f", hz / 1e6)} MHz"
+                else if (_tracking.value) "调频未确认，下次跟踪时重试" else "未能确认接收频率"
+            }
+        }
+    }
+
+    fun disconnected() {
+        doppler.reset()
+        needsRestore = false
+        _notice.value = null
+    }
+
+    fun radioReleased() {
+        disconnected()
+        _tracking.value = false
+        if (_capture.value?.phase == CapturePhase.ACTIVE) disarm()
     }
 
     /**
@@ -174,7 +196,8 @@ class SatelliteTracker(
         }
     }
 
-    fun restore() {
+    private fun restore() {
+        doppler.reset()
         _notice.value = null
         if (!needsRestore || !isConnected()) return
         needsRestore = false
@@ -203,8 +226,7 @@ class SatelliteTracker(
                 setAudioSatellite(c.sat.shortName, (c.sat.downlinkMHz * 100_000.0).roundToLong())
                 _tracking.value = true
                 applyAudioPrefs(true,true,c.sat.isSstv || beforePrefs.third)
-                lastTuneRxHz = 0L
-                lastTuneAtMs = 0L
+                doppler.reset()
             }
         }
         if (now - passesAtMs > 1_800_000L) {
@@ -212,33 +234,22 @@ class SatelliteTracker(
             onRecomputePasses()
         }
 
-        // after a break the radio may have been restarted, or have closed the squelch: tune at once
-        if (!isConnected()) {
-            lastTuneRxHz = 0L
-            lastTuneAtMs = 0L
-            needsRestore = false
-        }
-        if (!_tracking.value || !isConnected() || isBusy() || now - lastTuneAtMs < 2000L) return
+        if (!_tracking.value || !isConnected() || isBusy()) return
         val sat = target ?: return
         if (sat.orbitOnly) return
         val site = getObserver()
         if (site == null || !SatelliteEngine.isCurrent(sat,now)) {
-            lastTuneRxHz = 0L
             restore()
             return
         }
-        val la = SatelliteEngine.lookAngle(sat, now, site.lat, site.lon, site.altitude / 1000) ?: return
+        val la = SatelliteEngine.lookAngle(sat, now, site.lat, site.lon, site.altitude / 1000)
+            ?: return restore()
         if (la.elevationDeg <= if (_capture.value?.phase == CapturePhase.ACTIVE) -3.0 else 0.0) {
-            lastTuneRxHz = 0L
             restore()
             return
         }
 
-        val rxHz = (la.dopplerDownlinkMHz(sat.downlinkMHz) * 1_000_000.0).roundToLong()
-        val stepHz = if (sat.isReceiveOnly) 500L else 250L
-        if (lastTuneRxHz == 0L || abs(rxHz - lastTuneRxHz) >= stepHz) {
-            tune(quiet = lastTuneRxHz != 0L)
-        }
+        schedule(la.dopplerDownlinkMHz(sat.downlinkMHz), if (sat.isReceiveOnly) 500L else 250L)
     }
 
     fun close() {

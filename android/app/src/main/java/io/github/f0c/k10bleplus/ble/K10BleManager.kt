@@ -1014,6 +1014,7 @@ class K10BleManager(private val context: Context) {
                     // Keep the CDC reader alive and let the next probe resync.
                     if (e is UsbReplyTimeout && (expectReply == 0x4b81 || expectReply==K10Protocol.REP_SEND_APRS || optionalName || expectReply == Stock53.CMD_PANEL + 1 || expectReply in setOf(
                             Stock53.CMD_STATUS + 1, Stock53.CMD_FREQUENCIES + 1, Stock53.CMD_SHORTWAVE + 1,
+                            K10Protocol.REP_LIVE_TUNE, K10Protocol.REP_RELOAD_CFG, Stock53.CMD_KEEP_TUNE + 1,
                             K10Protocol.REP_READ_BATTERY, K10Protocol.REP_READ_RSSI, K10Protocol.REP_AUDIO))) throw e
                     withContext(NonCancellable + Dispatchers.Main.immediate) {
                         if (port === usb) usbFailed(e.message ?: "USB 通讯失败")
@@ -1454,11 +1455,12 @@ class K10BleManager(private val context: Context) {
         vfo: Int = 0xFF,
         modulation: Int = 0xFF,
         bandwidth: Int = 0xFF,
-        squelch: Int? = null
+        squelch: Int? = null,
+        allowed: () -> Boolean = { true }
     ) {
         checkWorkbench()
         val frame = K10Protocol.makeLiveTune(rxHz, 0L, 0xFFFF, rxCtcssTenths, false, vfo, modulation, bandwidth, squelch)
-        val rep = sendCommand(frame, K10Protocol.REP_LIVE_TUNE, 2500L)
+        val rep = sendCommand(frame, K10Protocol.REP_LIVE_TUNE, 1200L, allowed = allowed)
         check(rep.body.size == 2) { "调频回复长度不符" }
         val st = rep.body[0].toInt() and 0xFF
         check(st == 0) { Stock53.commandError(st) }
@@ -1473,7 +1475,9 @@ class K10BleManager(private val context: Context) {
             if (port != null) port.renew(frame) { n, _ -> _txBytes.value += n }
             else {
                 val link = gatt
-                try { writeRaw(frame) }
+                // Cancelling a renewal after FFF2 submission must not tear down
+                // the GATT when the operator taps Restore.
+                try { withContext(NonCancellable) { writeRaw(frame) } }
                 catch (e: GattWriteFailure) {
                     if (link === gatt) linkLost(e.message ?: "蓝牙已断开")
                     throw e
@@ -1488,12 +1492,13 @@ class K10BleManager(private val context: Context) {
 
     suspend fun keepTune(): Boolean {
         checkWorkbench()
-        if (enhanced && audioOn) {
-            if (!isUsb) renewSilently() // USB has a dedicated stream heartbeat.
+        if (enhanced) {
+            if (!isUsb || !audioOn) renewSilently() // USB audio already has a dedicated heartbeat.
             return true
         }
         val rep = sendCommand(K10Protocol.packFrame(Stock53.CMD_KEEP_TUNE), Stock53.CMD_KEEP_TUNE + 1, 1800L)
-        return rep.body.size == 2 && rep.body[0].toInt() == 0
+        check(rep.body.size == 2) { "续期回执长度不符" }
+        return rep.body[0].toInt() == 0
     }
 
     suspend fun shortwave(body: ByteArray = byteArrayOf(0)): Stock53.ShortwaveState {

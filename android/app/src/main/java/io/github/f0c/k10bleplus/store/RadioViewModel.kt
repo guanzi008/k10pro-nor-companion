@@ -83,6 +83,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private var acarsJob:Job?=null
     fun receiveAcars(on:Boolean) {
         if(acars.enabled.value==on)return
+        if (on && (tuner.active || tracker.tracking.value)) {
+            acars.hint.value = "请先结束临时调频或卫星跟踪"
+            return
+        }
         if(on && (ble.isUsb || ble.state.value.isUsb || _isBusy.value || _packetSending.value || ble.audioOn || audio.wanted.value)){
             acars.hint.value="请先断开 USB 并结束收音或传输，再开启蓝牙接收"
             return
@@ -273,8 +277,15 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private var lastLiveError: String? = null
     private var connectionGeneration = 0
 
-    private var tuningJob: Job? = null
-    private var tuneRevision = 0
+    internal val tuner: LiveTuner = LiveTuner(viewModelScope,
+        write = { t, allowed ->
+            ble.liveTune(t.hz, t.tone, t.side, t.mod, t.bandwidth, t.squelch, allowed)
+        },
+        read = { ble.readLiveStatus() }, keep = { ble.keepTune() },
+        apply = ::applyLiveStatus, lost = ::onRadioTakeover,
+        report = { _statusBanner.value = it }
+    )
+    private fun onRadioTakeover() = tracker.radioReleased()
     private val _liveReady = MutableStateFlow(false)
     val liveReady = _liveReady.asStateFlow()
     private val _radioGps = MutableStateFlow<Stock53.Gps?>(null)
@@ -289,7 +300,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     val tracker = SatelliteTracker(
         context = application,
         isConnected = { _liveReady.value },
-        isBusy = { _isBusy.value || ble.usingSlots || _packetSending.value || shortwaveJob?.isActive==true || _shortwave.value?.active==true },
+        isBusy = { _isBusy.value || tuner.restoring || _switchingSide.value != null || ble.usingSlots || _packetSending.value || shortwaveJob?.isActive==true || _shortwave.value?.active==true },
         getObserver = { _satelliteObserver.value },
         getAudioPrefs = { Triple(audio.wanted.value, audio.record.value, audio.sstv.value) },
         applyAudioPrefs = { want, rec, sstv ->
@@ -300,11 +311,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         setAudioSatellite = { name, freq10Hz ->
             audio.activeSatellite = if (name != null) ActiveSatelliteTag(name, freq10Hz) else null
         },
-        onLiveTune = { rx, quiet, sq ->
-            // FM wide and no receive tone, whatever the VFO was on: else no audio, or a distorted one
-            liveTune(rx, noAck = quiet, squelch = sq, rxToneHz = 0.0, modulation = 0, bandwidth = 0)
+        onLiveTune = { hz, sq, done ->
+            val side = tuner.confirmed.value?.takeIf { it.satellite }?.side
+                ?: if (_stockSettings.value.mainVfoB) 1 else 0
+            tuner.request(LiveTuner.Target(hz, side, 0, 0, 0, sq, satellite = true), result = done)
         },
-        onReloadConfig = { restoreSavedChannel() },
+        onReloadConfig = { if (tuner.satellite) restoreSavedChannel() },
         onRecomputePasses = {
             recomputePasses()
             refreshTlesIfOld()
@@ -471,7 +483,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     private fun normalChannel()=ble.lastStockStatus?.control==0 && _shortwave.value?.active!=true &&
-        !tracker.tracking.value && tuningJob?.isActive!=true && shortwaveJob?.isActive!=true
+        !tracker.tracking.value && !tuner.active && shortwaveJob?.isActive!=true
     private fun canTransmit()=ble.canReadStock && liveReady.value && !ble.usingSlots && !_isBusy.value &&
         !ble.audioOn && !audio.wanted.value && mirror.permitsRelay && !uncertain && normalChannel() &&
         _switchingSide.value==null && profileJob?.isActive!=true
@@ -648,8 +660,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             updateSatelliteObserver()
             _reportMode.value = 0
             _shortwave.value = null
-            tuneRevision++
-            tuningJob?.cancel()
+            tuner.reset()
+            tracker.disconnected()
             shortwaveJob?.cancel()
             batteryCalibration = null
             batteryThresholds = null
@@ -918,11 +930,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun restoreSavedChannel() {
-        tuneRevision++
-        tuningJob?.cancel()
-        tuningJob = null
-        ble.reloadConfig()
-        applyLiveStatus(ble.readLiveStatus())
+        tuner.restore { ble.reloadConfig() }
     }
 
     private var shortwaveJob: Job? = null
@@ -960,7 +968,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     audio.resetSession()
                     audio.setStreamState(AudioStreamState.Off)
                 }
-                if (tuningJob?.isActive == true || ble.lastStockStatus?.control==1) restoreSavedChannel()
+                if (tuner.active || ble.lastStockStatus?.control==1) restoreSavedChannel()
                 val body = java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                     .put(1).put(mode.toByte()).putInt(hz.toInt()).putShort(bfo.toShort())
                     .put(filter.toByte()).put(att.toByte()).put(volume.toByte()).put(0).array()
@@ -987,8 +995,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun restoreRadio() {
+        tracker.radioReleased()
         viewModelScope.launch {
-            try { restoreSavedChannel() }
+            try {
+                restoreSavedChannel()
+                _statusBanner.value = "已恢复原信道"
+            }
             catch (e: Exception) { _statusBanner.value = e.message }
         }
     }
@@ -1031,7 +1043,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             while (isActive) {
                 delay(2500L)
                 updateSatelliteObserver()
-                if (ble.canReadStock && !_isBusy.value && !ble.hasRecentAudioTraffic) {
+                if (ble.canReadStock && !_isBusy.value && (!ble.hasRecentAudioTraffic || tuner.active)) {
                     refreshTelemetryOnce()
                 }
             }
@@ -1097,16 +1109,18 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun refreshTelemetryOnce(manual: Boolean = false) {
         if (ble.usingSlots || _packetSending.value || shortwaveJob?.isActive==true || mirror.active || !ble.canReadStock || _switchingSide.value != null || refreshing || connectionJob?.isActive == true || _isBusy.value) return
-        if (ble.hasRecentAudioTraffic || audio.streamState.value == AudioStreamState.Starting) return
+        if ((ble.hasRecentAudioTraffic && !tuner.active) || audio.streamState.value == AudioStreamState.Starting) return
+        if (tuner.restoring || tuner.pending.value != null) return
         val generation = connectionGeneration
+        val revision = tuner.revision
         refreshing = true
         try {
             if (_liveReady.value || manual || android.os.SystemClock.elapsedRealtime() >= nextLiveProbe) {
                 try {
                     val status = ble.readLiveStatus()
-                    if (generation != connectionGeneration || !ble.canReadStock) return
+                    if (generation != connectionGeneration || revision != tuner.revision || !ble.canReadStock) return
                     val recovered = !_liveReady.value
-                    applyLiveStatus(status)
+                    tuner.accept(status, revision)
                     // A short control reply can get lost even though a
                     // subsequent 07B1 confirms that the radio started audio.
                     if (audio.wanted.value) {
@@ -1131,7 +1145,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 } catch (e: Exception) {
                     if (generation != connectionGeneration || !ble.canReadStock) return
+                    if (revision != tuner.revision) return
                     liveFailures++
+                    if (tuner.active) {
+                        if (liveFailures == 2) _statusBanner.value = "实时读回延迟，继续保持临时接收"
+                        return
+                    }
                     if (ble.audioOn) {
                         // Do not run CPS while audio owns the ADC. A missing
                         // status must not clear the active receiver or audio.
@@ -1244,6 +1263,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectSide(side: Int) {
         if ((!_liveReady.value && !ble.usbPanel) || _isBusy.value || _switchingSide.value != null) return
+        if (tuner.active || tracker.tracking.value) {
+            _statusBanner.value = "请先恢复原信道，再切换主侧"
+            return
+        }
         if (_stockSettings.value.mainVfoB == (side == 1)) return
         val generation = connectionGeneration
         _switchingSide.value = side
@@ -1280,39 +1303,14 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         return ((dbm + 127) / 6).coerceIn(0, 9)
     }
 
-    fun liveTune(rxMHz: Double, noAck: Boolean = false, squelch: Int? = null,
-                 rxToneHz: Double? = null, modulation: Int = 0xFF, bandwidth: Int = 0xFF, side: Int = 0xFF) {
-        val revision = ++tuneRevision
-        viewModelScope.launch {
-            // Combine bursts from the step keys before they enter the queue.
-            // Never cancel a write that Android has already accepted.
-            if (noAck) delay(70)
-            if (revision != tuneRevision || !_liveReady.value) return@launch
-            try {
-                val rxHz = (rxMHz * 100_000.0).roundToLong() * 10L
-                val rxCt = if (rxToneHz != null) (rxToneHz * 10.0).roundToInt() else 0xFFFF
-                ble.liveTune(rxHz = rxHz, rxCtcssTenths = rxCt, vfo = side,
-                    modulation = modulation, bandwidth = bandwidth, squelch = squelch)
-                if (revision != tuneRevision) return@launch
-                if (tuningJob?.isActive != true) tuningJob = viewModelScope.launch {
-                    while (isActive && _liveReady.value) {
-                        delay(2400)
-                        if (!runCatching { ble.keepTune() }.getOrDefault(false)) break
-                    }
-                }
-                try {
-                    val confirmed = ble.readLiveStatus()
-                    if (revision != tuneRevision) return@launch
-                    applyLiveStatus(confirmed)
-                } catch (e: Exception) {
-                    if (revision == tuneRevision) _statusBanner.value = "调频已确认，等待读回频率"
-                    return@launch
-                }
-                if (!noAck) _statusBanner.value = String.format(Locale.US, "已调至 %.5f MHz", rxMHz)
-            } catch (e: Exception) {
-                if (revision == tuneRevision) _statusBanner.value = "调频失败 · ${e.message}"
-            }
-        }
+    fun liveTune(rxMHz: Double, step: Boolean = false, side: Int = 255) {
+        if (!rxMHz.isFinite() || rxMHz !in 25.0..580.0 || !_liveReady.value || tuner.restoring ||
+            _switchingSide.value != null || _isBusy.value || tracker.tracking.value || ble.usingSlots ||
+            _packetSending.value || _shortwave.value?.active == true || shortwaveJob?.isActive == true) return
+        val selected = if (side in 0..1) side else if (_stockSettings.value.mainVfoB) 1 else 0
+        val hz = (rxMHz * 100_000.0).roundToLong() * 10
+        _statusBanner.value = null
+        tuner.request(LiveTuner.Target(hz, selected), step)
     }
 
     // MARK: - Channels Read / Write / CSV / BIN
@@ -1323,7 +1321,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             !ble.canReadStock->"请等待手台连接和握手完成"
             ble.usingSlots || packetSending.value->"请等待当前传输结束"
             audio.wanted.value || ble.audioOn || tracker.tracking.value || _shortwave.value?.active==true ||
-                shortwaveJob?.isActive==true || tuningJob?.isActive==true || ble.lastStockStatus?.control in listOf(1,2)->
+                shortwaveJob?.isActive==true || tuner.active || ble.lastStockStatus?.control in listOf(1,2)->
                 "请先结束收音、临时调频、短波或卫星跟踪"
             else->return true
         }
@@ -1378,7 +1376,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             _progress.value = 0f
             _statusBanner.value = "正在写入信道…"
             try {
-                check(audio.streamState.value != AudioStreamState.On && tuningJob?.isActive != true && _shortwave.value?.active != true) {
+                check(audio.streamState.value != AudioStreamState.On && !tuner.active && _shortwave.value?.active != true) {
                     "请先退出蓝牙音频、短波或临时调频"
                 }
                 check(channelRadio==null || channelRadio==radioId()){"手台已切换，请先重新读取信道"}
@@ -1531,7 +1529,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             _progress.value = 0f
             _statusBanner.value = "正在写入设置…"
             try {
-                check(audio.streamState.value != AudioStreamState.On && tuningJob?.isActive != true && _shortwave.value?.active != true) {
+                check(audio.streamState.value != AudioStreamState.On && !tuner.active && _shortwave.value?.active != true) {
                     "请先退出蓝牙音频、短波或临时调频"
                 }
                 val owner=connectionGeneration
@@ -1720,7 +1718,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         pollingJob?.cancel()
         connectionJob?.cancel()
-        tuningJob?.cancel()
+        tuner.reset()
         shortwaveJob?.cancel()
         tracker.close()
         audio.stopPlaying()

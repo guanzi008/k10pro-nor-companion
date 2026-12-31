@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.sp
 import io.github.f0c.k10bleplus.BuildConfig
 import io.github.f0c.k10bleplus.ble.BleConnectionState
 import io.github.f0c.k10bleplus.sat.SatellitePass
-import io.github.f0c.k10bleplus.sat.SatelliteTracker
 import io.github.f0c.k10bleplus.store.RadioViewModel
 
 internal val Ink:Color @Composable get() = MaterialTheme.colorScheme.onSurface
@@ -204,9 +203,7 @@ fun MainScreen(vm:RadioViewModel) {
             ui.detach(vm,handoff)
         }
         if(next!="pass" || tab=="pass")selectedPass=null
-        if(tab=="pass" && vm.tracker.capture.value?.phase != SatelliteTracker.CapturePhase.ACTIVE)
-            vm.tracker.setTracking(false)
-        if(next=="mirror")page="mirror"
+        if(next=="mirror")page=if(vm.tracker.tracking.value && tab=="pass") "radio" else "mirror"
         if(next!="map"){mapTarget=0;mapPass=null}
         expanded=false
         tab=next

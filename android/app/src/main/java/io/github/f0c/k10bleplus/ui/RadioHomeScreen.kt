@@ -147,19 +147,27 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
     val gps by vm.radioGps.collectAsState()
     val ready by vm.liveReady.collectAsState()
     var tuneSide by remember { mutableStateOf(255) }
-    val selected = if (tuneSide == 1 || (tuneSide == 255 && settings.mainVfoB)) vfoB else vfoA
+    val selectedSide = if (tuneSide == 255) (if (settings.mainVfoB) 1 else 0) else tuneSide
+    val selected = if (selectedSide == 1) vfoB else vfoA
     val currentTune = selected?.channel?.takeUnless { it.isEmpty }?.rxFreqMHz
     val isBusy by vm.isBusy.collectAsState()
     val packets by vm.packets.collectAsState()
 
-    var freqInput by remember { mutableStateOf("") }
+    val tracking by vm.tracker.tracking.collectAsState()
+    val pending by vm.tuner.pending.collectAsState()
+    val confirmed by vm.tuner.confirmed.collectAsState()
+    val canTune = ready && !isBusy && switching == null && !tracking
+    var draft by remember(tuneSide, bleState.isConnected, tracking) { mutableStateOf<String?>(null) }
+    val target = pending ?: confirmed
+    val shownMHz = target?.takeIf { it.side == selectedSide }?.hz?.div(1e6) ?: currentTune
+    val freqInput = draft ?: shownMHz?.let { String.format(Locale.US, "%.5f", it) }.orEmpty()
+    fun stepBase(): Double? {
+        val latest = vm.tuner.pending.value ?: vm.tuner.confirmed.value
+        return draft?.toDoubleOrNull() ?: latest?.takeIf { it.side == selectedSide }?.hz?.div(1e6) ?: currentTune
+    }
     var stepKHz by remember { mutableDoubleStateOf(12.5) }
     var stepMenuExpanded by remember { mutableStateOf(false) }
     val stepOptions = listOf(2.5, 5.0, 6.25, 10.0, 12.5, 25.0, 50.0)
-
-    LaunchedEffect(currentTune, ready, tuneSide) {
-        freqInput = currentTune?.let { String.format(Locale.US, "%.5f", it) }.orEmpty()
-    }
 
     val stepLabel = if (stepKHz % 1.0 == 0.0) String.format(Locale.US, "%.0f kHz", stepKHz)
     else String.format(Locale.US, "%.2f kHz", stepKHz).replace("0 kHz", " kHz")
@@ -199,7 +207,11 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                                 Box(Modifier.size(6.dp).clip(CircleShape).background(if (settings.dualWatch) K10Green else Color.Gray))
                                 Spacer(Modifier.width(5.dp))
                                 Text(
-                                    if (settings.dualWatch) stringResource(R.string.radio_tdr_on) else stringResource(R.string.radio_tdr_off),
+                                    when {
+                                        settings.dualWatch && confirmed != null -> "双守听已暂停"
+                                        settings.dualWatch -> stringResource(R.string.radio_tdr_on)
+                                        else -> stringResource(R.string.radio_tdr_off)
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -275,7 +287,7 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                         val rssi = if (side == 0) rssiA else rssiB
                         VfoBandRow(tag, settings.mainVfoB == (side == 1), if (side == 0) vfoA else vfoB,
                             rssi, vm.sMeterFromDbm(rssi), stepLabel, switching == side,
-                            (ready || (bleState.isUsb && vm.ble.usbPanel && vfoA != null)) && switching == null && !isBusy) {
+                            (ready || (bleState.isUsb && vm.ble.usbPanel && vfoA != null)) && switching == null && !isBusy && !tracking && pending == null && confirmed == null) {
                             tuneSide = 255
                             vm.selectSide(side)
                         }
@@ -295,8 +307,8 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = freqInput,
-                                enabled = ready && !isBusy,
-                                onValueChange = { freqInput = it },
+                                enabled = canTune,
+                                onValueChange = { draft = it },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
@@ -306,10 +318,11 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                                 onClick = {
                                     val mhz = freqInput.toDoubleOrNull()
                                     if (mhz != null && mhz in 25.0..580.0) {
-                                        vm.liveTune(mhz, noAck = false, side = tuneSide)
+                                        vm.liveTune(mhz, side = tuneSide)
+                                        draft = null
                                     }
                                 },
-                                enabled = ready && !isBusy
+                                enabled = canTune && freqInput.toDoubleOrNull()?.let { it in 25.0..580.0 } == true
                             ) {
                                 Text(stringResource(R.string.tune))
                             }
@@ -317,7 +330,7 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                         if (ready) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(255 to stringResource(R.string.stock_tune_current), 0 to "A", 1 to "B").forEach { (value, title) ->
-                                    FilterChip(selected = tuneSide == value, onClick = {
+                                    FilterChip(enabled = canTune, selected = tuneSide == value, onClick = {
                                         tuneSide = value
                                     }, label = { Text(title) })
                                 }
@@ -327,12 +340,12 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = {
-                                    val base = freqInput.toDoubleOrNull() ?: currentTune ?: return@OutlinedButton
+                                    val base = stepBase() ?: return@OutlinedButton
                                     val next = max(25.0, base - stepKHz / 1000.0)
-                                    freqInput = String.format(Locale.US, "%.5f", next)
-                                    vm.liveTune(next, noAck = true, side = tuneSide)
+                                    vm.liveTune(next, step = true, side = tuneSide)
+                                    draft = null
                                 },
-                                enabled = ready && !isBusy,
+                                enabled = canTune,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text("-$stepLabel", maxLines = 1)
@@ -366,15 +379,33 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
 
                             OutlinedButton(
                                 onClick = {
-                                    val base = freqInput.toDoubleOrNull() ?: currentTune ?: return@OutlinedButton
+                                    val base = stepBase() ?: return@OutlinedButton
                                     val next = min(580.0, base + stepKHz / 1000.0)
-                                    freqInput = String.format(Locale.US, "%.5f", next)
-                                    vm.liveTune(next, noAck = true, side = tuneSide)
+                                    vm.liveTune(next, step = true, side = tuneSide)
+                                    draft = null
                                 },
-                                enabled = ready && !isBusy,
+                                enabled = canTune,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text("+$stepLabel", maxLines = 1)
+                            }
+                        }
+                        // Keep the step keys stationary as confirmation changes.
+                        if (tracking || pending != null || confirmed != null) {
+                            val text = when {
+                                pending != null -> "正在核对接收频率…"
+                                confirmed == null -> "多普勒跟踪 · 等待过境或手台确认"
+                                else -> confirmed?.let {
+                                    val source = if (tracking) "多普勒跟踪" else "临时接收"
+                                    val side = if (it.side == 1) "B" else "A"
+                                    "$source · $side " + String.format(Locale.US, "%.5f MHz", it.hz / 1e6)
+                                }.orEmpty()
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { draft = null; vm.restoreRadio() }) {
+                                    Text(if (tracking) "停止跟踪" else "恢复信道")
+                                }
                             }
                         }
                     }
@@ -400,7 +431,7 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                             Text(stringResource(R.string.radio_sync_time_gps))
                         }
                         OutlinedButton(
-                            onClick = { vm.restoreRadio() },
+                            onClick = { draft = null; vm.restoreRadio() },
                             enabled = ready && !isBusy,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)

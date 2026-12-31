@@ -459,10 +459,7 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = old }
     }
-    val leave = {
-        if (capture?.phase != SatelliteTracker.CapturePhase.ACTIVE) vm.tracker.setTracking(false)
-        onBack()
-    }
+    val leave = onBack
     BackHandler(onBack=leave)
     val look = if (SatelliteEngine.isCurrent(selectedSat,nowMs))
         SatelliteEngine.lookAngle(selectedSat,nowMs,site.lat,site.lon,site.altitude/1000) else null
