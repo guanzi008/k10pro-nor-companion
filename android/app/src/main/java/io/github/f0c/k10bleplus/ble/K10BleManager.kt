@@ -1086,7 +1086,7 @@ class K10BleManager(private val context: Context) {
             // read after another timeout is evidence that the link is down.
             if (!optionalName && expectReply == K10Protocol.REP_READ_FLASH && ++failedHealthChecks >= 2)
                 throw GattWriteFailure("连续两次原厂读取无回复")
-            throw IllegalStateException("等待手台回复超时（0x${expectReply.toString(16)}）")
+            throw GattReplyTimeout(expectReply)
         } finally {
             if (pendingDeferred === deferred) {
                 pendingDeferred = null

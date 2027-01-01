@@ -5,6 +5,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** GATT write completed but the matching application reply never arrived. */
+internal class GattReplyTimeout(cmd: Int) :
+    IllegalStateException("等待手台回复超时（0x${cmd.toString(16)}）")
+
 /** Only a synchronous rejection can be retried. After Android accepted a
  * write, a missing callback leaves the ATT queue in an unknown state. */
 internal class GattWriteFailure(message: String) : IllegalStateException(message)

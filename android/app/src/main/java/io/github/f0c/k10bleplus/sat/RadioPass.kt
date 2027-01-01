@@ -2,6 +2,7 @@
 package io.github.f0c.k10bleplus.sat
 
 import io.github.f0c.k10bleplus.audio.RadioPcm
+import io.github.f0c.k10bleplus.ble.GattReplyTimeout
 import io.github.f0c.k10bleplus.ble.UsbReplyTimeout
 import io.github.f0c.k10bleplus.protocol.readU32LE
 import java.io.File
@@ -57,12 +58,33 @@ internal object RadioPass {
     /** Link replies already passed the BLE/USB parser and matched our nonce. */
     class Client(private val exchange:suspend (Int,ByteArray)->ByteArray) {
         private var seq=kotlin.random.Random.nextInt()
-        suspend fun control(op:Int=0,id:Int=0,delay:Int=0,mode:Int=0):ByteArray {
-            val token=(++seq shl 8) or op
-            val reply=exchange(CONTROL,bytes(16).putInt(token).putInt(id).putInt(delay).putInt(mode).array())
-            check(reply.size==24 && reply.readU32LE(0).toInt()==token)
-            checked(reply.readU32LE(4).toInt())
-            return reply
+        // A lost acknowledgement does not tell us whether the radio started
+        // or stopped. Only repeat status reads, each with a fresh token.
+        suspend fun control(op:Int=0,id:Int=0,delay:Int=0,mode:Int=0,expectedMode:Int=mode):ByteArray {
+            require(op in 0..2 && (op==0 || id!=0))
+            for (attempt in 0..2) {
+                val action=if(attempt==0) op else 0
+                val token=(++seq shl 8) or action
+                val request=bytes(16).putInt(token)
+                if (action!=0) request.putInt(id).putInt(delay).putInt(mode)
+                val reply=try { exchange(CONTROL,request.array()) }
+                catch(e:Exception) {
+                    if(attempt==2 || (e !is GattReplyTimeout && e !is UsbReplyTimeout)) throw e
+                    continue
+                }
+                check(reply.size==24 && reply.readU32LE(0).toInt()==token)
+                checked(reply.readU32LE(4).toInt())
+                if (op!=0) {
+                    val phase=reply[12].toInt()
+                    check(reply.readU32LE(8).toInt()==id) { "手台任务已变化，请刷新状态" }
+                    if(op==1) check(phase in 1..2 && reply[13].toInt()==expectedMode) {
+                        "未确认手台已启动当前任务，请检查任务状态"
+                    }
+                    if(op==2 && action==0) check(phase==3) { "未确认任务停止，请松开 PTT 后再试" }
+                }
+                return reply
+            }
+            error("手台未响应")
         }
         private class EmptyCache : IllegalStateException("当前没有缓存录音")
         private fun checked(code:Int) {
@@ -97,8 +119,7 @@ internal object RadioPass {
             }
             val offset=(plan.start-now())/10
             require(offset in -200000L..8640000L)
-            val result=control(1,plan.id,offset.toInt())
-            check(result.readU32LE(8).toInt()==plan.id)
+            control(1,plan.id,offset.toInt(),expectedMode=plan.data[20].toInt())
         }
 
         // Persist validated pages across disconnects and process restarts.
