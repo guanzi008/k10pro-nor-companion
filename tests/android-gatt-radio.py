@@ -199,11 +199,26 @@ def check_audio(android, start_stream, retune=False):
         android.find(f"{prior+1} SSTV",timeout=12,contains=True)
         assert media_counts()[1] == prior+1
         print("Robot 36 saved in live SSTV gallery",flush=True)
-    android.run("shell","input","swipe","525","650","525","1880","450")
+    # The pinned title and log areas vary with density. Derive both
+    # swipe endpoints from the largest vertical scroll container.
+    def scroll_to(label, top):
+        for _ in range(5):
+            android.run("shell","uiautomator","dump",UI_DUMP)
+            ui = ElementTree.fromstring(android.run("exec-out","cat",UI_DUMP))
+            if any(n.get("text")==label for n in ui.iter("node")): return
+            regions=[list(map(int,re.findall(r"\d+",n.get("bounds"))))
+                     for n in ui.iter("node") if n.get("scrollable")=="true"]
+            left,y,right,b=max(regions,key=lambda box:box[3]-box[1])
+            x=str((left+right)//2)
+            start,end=str(y+(b-y)//6),str(b-(b-y)//6)
+            if not top: start,end=end,start
+            android.run("shell","input","swipe",x,start,x,end,"450")
+        android.find(label,timeout=3)
+    scroll_to("7.60 V",True)
     android.find("7.60 V")
     if retune: android.find("435.01250", timeout=6)
     print("Gauge and A/B still displayed after stream", flush=True)
-    android.run("shell","input","swipe","525","1850","525","700","400")
+    scroll_to("Receive Audio",False)
     toggle("Receive Audio", False)
     android.find("Off", timeout=8)
     if not retune:
