@@ -173,11 +173,10 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
                 horizontalArrangement=Arrangement.SpaceBetween) {
                 if (!narrow) Text("手台屏幕 128×64",fontWeight=FontWeight.SemiBold,color=Muted,fontSize=14.sp)
 
-                Text("实时电台",Modifier.clickable(onClick=radio).padding(5.dp),color=Accent,fontSize=12.sp)
-                Text("收音",Modifier.clickable(onClick=audio).padding(5.dp),color=Accent,fontSize=12.sp)
-                Text("SSTV",Modifier.clip(RoundedCornerShape(6.dp)).background(Outline)
-                    .clickable(role=Role.Button,onClick=sstv).padding(horizontal=9.dp,vertical=5.dp),
-                    color=Accent,fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+                for ((label, open) in listOf("实时电台" to radio, "收音" to audio, "SSTV" to sstv)) {
+                    Text(label, Modifier.clickable(role=Role.Button, onClick=open).padding(5.dp),
+                        color=Accent, fontSize=12.sp, maxLines=1)
+                }
             }
             val bright=Color(0xffcde5ff)
             val dark=Color(0xff080c11)
