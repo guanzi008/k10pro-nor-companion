@@ -678,6 +678,7 @@ private fun MiniTag(text: String, color: Color) {
 @Composable
 fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
     val wanted by vm.audio.wanted.collectAsState()
+    val fmTracking by vm.tracker.fmTracking.collectAsState()
     val monitoring by vm.audio.monitor.collectAsState()
     val recordings by vm.audio.recordings.collectAsState()
     val pictures by vm.audio.pictures.collectAsState()
@@ -689,7 +690,7 @@ fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
                 Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = K10Blue)
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.audio_receive_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Switch(checked = wanted, onCheckedChange = { vm.toggleAudioStream(it) })
+                Switch(checked = wanted, enabled = !fmTracking, onCheckedChange = { vm.toggleAudioStream(it) })
             }
             AudioStatusLine(vm)
             if (wanted) {
@@ -731,6 +732,11 @@ fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
 
 @Composable
 fun AudioStatusLine(vm: RadioViewModel) {
+    val fmTracking by vm.tracker.fmTracking.collectAsState()
+    if (fmTracking) {
+        Text("FM 跟踪中，请使用手台收听", style = MaterialTheme.typography.bodySmall, color = Muted)
+        return
+    }
     val state by vm.audio.streamState.collectAsState()
     val connection by vm.ble.state.collectAsState()
     val isBoosting by vm.audio.isBoosting.collectAsState()
@@ -814,6 +820,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val wanted by vm.audio.wanted.collectAsState()
+    val fmTracking by vm.tracker.fmTracking.collectAsState()
     val state by vm.audio.streamState.collectAsState()
     val monitor by vm.audio.monitor.collectAsState()
     val record by vm.audio.record.collectAsState()
@@ -924,7 +931,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("实时接收", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                            Switch(checked = wanted && sstv, onCheckedChange = { on ->
+                            Switch(checked = wanted && sstv, enabled = !fmTracking, onCheckedChange = { on ->
                                 if (on) {
                                     vm.sstvStartedStream=!wanted
                                     vm.audio.setSstv(true)
@@ -938,6 +945,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                         }
                         AudioStatusLine(vm)
                         Text(when {
+                            fmTracking -> "如需实时收图，请先停止 FM 跟踪。仍可导入 WAV。"
                             wanted && sstv && liveInfo.isNotEmpty() -> liveInfo
                             wanted && sstv && state == AudioStreamState.On -> "等待 SSTV 图像信号"
                             wanted && !sstv -> "收音已开启，打开实时接收可同时解码"
@@ -960,7 +968,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.audio_receive_title), modifier = Modifier.weight(1f))
-                            Switch(checked = wanted, onCheckedChange = { vm.toggleAudioStream(it) })
+                            Switch(checked = wanted, enabled = !fmTracking, onCheckedChange = { vm.toggleAudioStream(it) })
                         }
                         AudioStatusLine(vm)
                         HorizontalDivider()

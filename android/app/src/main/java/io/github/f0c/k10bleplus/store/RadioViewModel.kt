@@ -297,10 +297,15 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     val shortwave = _shortwave.asStateFlow()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
+    private val satellitePrefs = application.getSharedPreferences("k10_sat_tracker", Context.MODE_PRIVATE)
+    private var fmStop: Job? = null
     val tracker = SatelliteTracker(
-        context = application,
+        scope = viewModelScope,
+        initialOnlyRunning = satellitePrefs.getBoolean("only_running", true),
+        saveOnlyRunning = { satellitePrefs.edit().putBoolean("only_running", it).apply() },
+        stopPhoneAudio = ::stopAudioForFm,
         isConnected = { _liveReady.value },
-        isBusy = { _isBusy.value || tuner.restoring || _switchingSide.value != null || ble.usingSlots || _packetSending.value || shortwaveJob?.isActive==true || _shortwave.value?.active==true },
+        isBusy = { _isBusy.value || fmStop?.isActive == true || mirror.active || tuner.restoring || _switchingSide.value != null || ble.usingSlots || _packetSending.value || shortwaveJob?.isActive==true || _shortwave.value?.active==true },
         getObserver = { _satelliteObserver.value },
         getAudioPrefs = { Triple(audio.wanted.value, audio.record.value, audio.sstv.value) },
         applyAudioPrefs = { want, rec, sstv ->
@@ -661,6 +666,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             _reportMode.value = 0
             _shortwave.value = null
             tuner.reset()
+            fmStop?.cancel()
+            fmStop = null
             tracker.disconnected()
             shortwaveJob?.cancel()
             batteryCalibration = null
@@ -833,7 +840,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             if (ble.canReadStock) updateBattery(runCatching { ble.readBatteryRaw() }.getOrDefault(_batteryAdc.value))
             readRadioSettingsInternal(silent = true)
         }
-        if (liveReady.value && audio.wanted.value) startAudioStreamNow()
+        if (liveReady.value && tracker.fmTracking.value) stopAudioForFm()
+        else if (liveReady.value && audio.wanted.value) startAudioStreamNow()
         // Restore independently: a quiet mirror is a valid receiver. Never
         // hold connectionJob open while a listener needs telemetry polling.
         if(prefs.getBoolean("full_aprs",false)){
@@ -885,7 +893,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun startAudioStreamNow() {
-        if (audio.streamState.value == AudioStreamState.Starting) return
+        if (tracker.fmTracking.value || !audio.wanted.value || audio.streamState.value == AudioStreamState.Starting) return
         if (!ble.state.value.isConnected) {
             audio.setStreamState(AudioStreamState.Waiting)
             return
@@ -1005,8 +1013,33 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // FM uses the radio speaker. A previous START may still be waiting for
+    // its reply, so let the transport serialize OFF before the first tune.
+    private fun stopAudioForFm() {
+        if (fmStop?.isActive == true) return
+        val stop = ble.audioOn || ble.lastStockStatus?.audio == true ||
+            audio.streamState.value == AudioStreamState.Starting
+        if (audio.wanted.value || stop) {
+            sstvStartedStream = false
+            if (audio.wanted.value) audio.setWanted(false)
+            audio.resetSession()
+            audio.setStreamState(AudioStreamState.Off)
+        }
+        if (!stop || !ble.canReadStock) return
+        val owner = connectionGeneration
+        fmStop = viewModelScope.launch {
+            if (mirror.active) mirror.stopAndJoin()
+            if (connectionGeneration != owner || !ble.canReadStock) return@launch
+            try {
+                if (!ble.audio(0)) appendLog("FM 跟踪 · 尚未确认收音关闭")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { appendLog("FM 跟踪 · 关闭收音未获确认") }
+        }
+    }
+
     var sstvStartedStream=false
     fun toggleAudioStream(on: Boolean) {
+        if (on && tracker.fmTracking.value) return
         if(!on)sstvStartedStream=false
         audio.setWanted(on)
         viewModelScope.launch {
@@ -1123,7 +1156,9 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     if (!tuner.accept(status, revision)) return
                     // A short control reply can get lost even though a
                     // subsequent 07B1 confirms that the radio started audio.
-                    if (audio.wanted.value) {
+                    if (tracker.fmTracking.value) {
+                        if (status.audio) stopAudioForFm()
+                    } else if (audio.wanted.value) {
                         val state = audio.streamState.value
                         if (recovered || state == AudioStreamState.Waiting ||
                             (state is AudioStreamState.Failed && status.audio && !ble.audioOn && ble.audioAllowed) ||

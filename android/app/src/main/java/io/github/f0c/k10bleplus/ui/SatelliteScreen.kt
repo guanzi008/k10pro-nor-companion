@@ -436,7 +436,9 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
     val channelsForSat = remember(satellites, pass) {
         satellites.filter { it.noradId == pass.satellite.noradId }.ifEmpty { listOf(pass.satellite) }
     }
-    var channelId by remember(pass.satellite.noradId) { mutableStateOf(channelsForSat.first().id) }
+    var channelId by remember(pass.id) {
+        mutableStateOf(capture?.sat?.takeIf { it.noradId == pass.satellite.noradId }?.id ?: pass.satellite.id)
+    }
     val selectedSat = channelsForSat.firstOrNull { it.id == channelId } ?: channelsForSat.first()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -526,7 +528,8 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
             if (channelsForSat.size > 1) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     channelsForSat.forEach { ch ->
-                        FilterChip(selected=selectedSat.id == ch.id,onClick={ channelId=ch.id },
+                        FilterChip(selected=selectedSat.id == ch.id, onClick={ channelId=ch.id },
+                            enabled=capture?.phase != SatelliteTracker.CapturePhase.ACTIVE,
                             label={ Text(ch.channelLabel,maxLines=1) })
                     }
                 }
@@ -541,12 +544,14 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                         fontFamily=FontFamily.Monospace,fontWeight=FontWeight.Bold,color=K10Orange)
                 }
             }
-            // Automatic Pass Watch & Record Card (iOS SatelliteTracker parity)
+            // A booking belongs to the selected channel, not just the NORAD ID.
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(stringResource(R.string.sat_watch_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    val watched = if (isThisWatched) capture!!.sat else selectedSat
+                    Text(if (watched.isFm) "FM 过境值守" else stringResource(R.string.sat_watch_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        stringResource(R.string.sat_watch_desc),
+                        if (watched.isFm) "提前 30 秒开始跟频，沿用手台静噪。手机停止收音，过境结束 30 秒后恢复原信道。"
+                        else stringResource(R.string.sat_watch_desc),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -554,14 +559,17 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                         Text(notice!!, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = K10Blue)
                     }
                     if (isThisWatched) {
-                        val isRec = capture?.phase == SatelliteTracker.CapturePhase.ACTIVE
-                        val remSec = max(0L, ((if (isRec) capture!!.endMs else capture!!.startMs) - nowMs) / 1000L)
+                        val active = capture?.phase == SatelliteTracker.CapturePhase.ACTIVE
+                        val remSec = max(0L, ((if (active) capture!!.endMs else capture!!.startMs) - nowMs) / 1000L)
                         Text(
-                            if (isRec) stringResource(R.string.sat_watch_recording, selectedSat.shortName)
-                            else stringResource(R.string.sat_watch_armed, selectedSat.shortName, formatCountdown(remSec)),
+                            when {
+                                !active -> stringResource(R.string.sat_watch_armed, watched.name, formatCountdown(remSec))
+                                watched.isFm -> "正在跟频 · ${watched.name}"
+                                else -> stringResource(R.string.sat_watch_recording, watched.name)
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (isRec) K10Red else K10Orange
+                            color = if (active && !watched.isFm) K10Red else K10Orange
                         )
                         Button(
                             onClick = { vm.tracker.disarm() },
@@ -578,9 +586,13 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                             enabled = liveReady && look != null && capture==null && pass.losMs > nowMs,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Filled.FiberManualRecord, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(if (selectedSat.isFm) Icons.Filled.Schedule else Icons.Filled.FiberManualRecord, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if(capture!=null)"请先取消已有预约" else stringResource(R.string.sat_watch_arm_btn))
+                            Text(when {
+                                capture != null -> "请先取消已有预约"
+                                selectedSat.isFm -> "预约自动跟频"
+                                else -> stringResource(R.string.sat_watch_arm_btn)
+                            })
                         }
                     }
                 }
@@ -593,7 +605,8 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.sat_auto_doppler), fontWeight = FontWeight.Medium)
                             Text(
-                                stringResource(R.string.sat_auto_doppler_sub),
+                                if (selectedSat.isFm) "只调整接收频率，请用手台收听"
+                                else stringResource(R.string.sat_auto_doppler_sub),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

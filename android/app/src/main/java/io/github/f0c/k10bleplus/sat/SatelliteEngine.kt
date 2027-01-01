@@ -30,6 +30,8 @@ data class AmateurSatellite(
 ) {
     val orbitOnly: Boolean get() = downlinkMHz<=0.0
     val isReceiveOnly: Boolean get() = uplinkMHz <= 0.0
+    // The combined FM/APRS channel also leaves the receiver audio on the radio.
+    val isFm: Boolean get() = mode.startsWith("FM", ignoreCase = true)
     val isSstv: Boolean get() = mode.uppercase(Locale.US).contains("SSTV")
     val shortName: String
         get() {

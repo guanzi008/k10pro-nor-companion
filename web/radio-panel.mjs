@@ -34,7 +34,7 @@ export function bindLivePanel(el, showStatus) {
       } finally { renewing = false; }
     }, 1000);
   }
-  let manualTune = false, satTuning = false, shortwave = false, shuttingDown = false;
+  let manualTune = false, satTuning = false, fmTracking = false, shortwave = false, shuttingDown = false;
   let audioLink, audioPending = false, audioTransition = false;
   const shortwavePane = el('shortwave-panel');
   const audioPower = el('audio-power'), audioRecord = el('audio-record');
@@ -69,13 +69,14 @@ export function bindLivePanel(el, showStatus) {
   function renderAudio() {
     audioPower.textContent = audio.active ? '关闭接收音频' : '开启接收音频';
     const needsStock = session && !session.canPauseReport && session.mode !== 'stock';
-    audioPower.disabled = audioPending || !session?.live || needsStock || shortwave;
+    audioPower.disabled = fmTracking || audioPending || !session?.live || needsStock || shortwave;
     audioRecord.disabled = audioPending || !audio.active;
     audioRecord.textContent = audio.manual ? '结束录音' : '手动录音';
     const activeTransport=session?.transport.kind==='serial'?'USB':session?.longAudio?'蓝牙 241 B':'蓝牙 177 B';
     el('audio-counts').textContent = audio.active ?
       `${audio.open ? '正在接收' : '等待静噪打开'} · ${activeTransport} · ${audio.received} 帧 · 缺失 ${audio.lost} 帧 · 采样缺失 ${audio.missedMs} ms` : '';
-    el('audio-note').textContent = needsStock ? '请更新工作台固件，或选择原厂 APRS 上报模式。' :
+    el('audio-note').textContent = fmTracking ? 'FM 跟踪中，请使用手台收听。' :
+      needsStock ? '请更新工作台固件，或选择原厂 APRS 上报模式。' :
       audio.active ? audio.autoRecord ? '收到来话时自动保存录音。' : '已开启接收音频。' :
       session?.canPauseReport && session.transport.kind === 'ble' ? '收音时暂停 KISS 或 GPS 上报，关闭后恢复。' : '';
     el('sw-form').querySelector('[type="submit"]').disabled = audio.active || audioPending || !session?.live;
@@ -244,7 +245,7 @@ export function bindLivePanel(el, showStatus) {
     el('tune-side').disabled = false;
     el('tune-frequency').value = '';
     snapshot = null;
-    manualTune = satTuning = shortwave = shuttingDown = audioPending = audioTransition = selected = false;
+    manualTune = satTuning = fmTracking = shortwave = shuttingDown = audioPending = audioTransition = selected = false;
     manualRequest = false;
     el('live-controls').hidden = true;
     el('vfo-display').hidden = el('tune-form').hidden = el('shortwave-panel').hidden = false;
@@ -463,12 +464,25 @@ export function bindLivePanel(el, showStatus) {
     }
   }
 
-  function enterTracking() {
+  // Stop a previously opened stream before the first FM tune. Keep the
+  // radio speaker and squelch under local control until tracking ends.
+  async function stopTrackingAudio(target) {
+    if (target !== session || !fmTracking) return;
+    audio.stop();
+    audioLink?.notify?.('audio-setup', { enabled: false });
+    await target.receiveAudio(false);
+    if (session === target) renderAudio();
+  }
+
+  function enterTracking(fm) {
     if (!session?.live || session.configBusy || session.panelActive || !snapshot || shortwave || shuttingDown || audioPending || manualRequest) return false;
     const needsRestore = manualTune;
     manualTune = false;
     satTuning = true;
-    return { needsRestore, side: Number(el('tune-side').value) };
+    fmTracking = fm;
+    renderAudio();
+    const stopAudio = fm && (audio.active || session.audioActive || snapshot.audio || session.unconfirmedAudio);
+    return { needsRestore, stopAudio, side: Number(el('tune-side').value) };
   }
 
   for (const [i,id] of ['vfo-a','vfo-b'].entries()) {
@@ -548,7 +562,7 @@ export function bindLivePanel(el, showStatus) {
 
   audioPower.addEventListener('click', async () => {
     const target = session;
-    if (!target || audioPending) return;
+    if (!target || fmTracking || audioPending) return;
     if (target.configBusy) {showStatus(liveNote,'请等待设置读写完成。',true);return;}
     const on = !audio.active;
     audioPending = audioTransition = true;
@@ -648,10 +662,12 @@ export function bindLivePanel(el, showStatus) {
     refresh: () => refresh(true,true),
     onSatelliteTracking: enabled => {
       satTuning = enabled;
+      if (!enabled) fmTracking = false;
+      renderAudio();
       el('tune-form').querySelector('[type="submit"]').disabled = enabled || shortwave || !session?.live;
     },
     canTrack: () => Boolean(session?.live && !shortwave && !shuttingDown),
     safeToEdit: () => !session?.panelActive && !manualRequest && !switching && !audio.active && !audioPending && !shortwave && !manualTune && !satTuning,
-    enterTracking,
+    enterTracking, stopTrackingAudio,
   };
 }
