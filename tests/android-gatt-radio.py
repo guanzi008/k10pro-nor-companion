@@ -559,6 +559,7 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
     recovering = False
     drop_stop = options.drop_stop_ack
     drop_page = options.cache
+    drop_ops = {1,2} if options.cache and options.drop_task_ack else set()
     tx=0
     while True:
         request, link = await incoming.get()
@@ -587,6 +588,11 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
             board.stdin.write(b"cache-samples\n")
             await board.stdin.drain()
             assert (await board.stdout.readline()).strip()==b"-"
+        if reply.startswith(b"abcd1c00d507") and int(reply[16:18],16) in drop_ops:
+            op=int(reply[16:18],16)
+            drop_ops.remove(op)
+            print("Dropped task ACK",op,flush=True)
+            continue
         if drop_page and reply.startswith(b"abcde400bd07") and reply[32:40]==b"03000000":
             drop_page=False
             print("Dropped NOR page 3 notification",flush=True)
@@ -845,6 +851,7 @@ if __name__ == "__main__":
     parser.add_argument("--sstv",action="store_true",help="test the dedicated SSTV screen with --robot36")
     parser.add_argument("--usb-absent",action="store_true")
     parser.add_argument("--persist",action="store_true")
+    parser.add_argument("--drop-task-ack", action="store_true",help="Drop the first recording start and stop notifications")
     parser.add_argument("--cache",action="store_true",help="Record SSTV on NOR, drop a page notification, download and verify erasure")
     parser.add_argument("--theme",action="store_true")
     parser.add_argument("--settings",action="store_true")

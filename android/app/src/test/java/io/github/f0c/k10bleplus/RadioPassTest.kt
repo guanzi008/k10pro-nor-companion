@@ -12,6 +12,51 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class RadioPassTest {
+    @Test fun missingTaskRepliesOnlyRetryStatus() = runBlocking {
+        for ((op,mode) in listOf(1 to 1,1 to 2,1 to 3,2 to 3)) {
+            val ops=mutableListOf<Int>()
+            val tokens=mutableSetOf<Int>()
+            val link=RadioPass.Client { cmd,q ->
+                assertEquals(RadioPass.CONTROL,cmd)
+                val token=q.readU32LE(0).toInt()
+                assertTrue(tokens.add(token))
+                ops+=token and 255
+                if (ops.size==1) throw io.github.f0c.k10bleplus.ble.GattReplyTimeout(cmd+1)
+                assertTrue(q.drop(4).all{it.toInt()==0})
+                if (ops.size==2) throw io.github.f0c.k10bleplus.ble.UsbReplyTimeout(cmd+1)
+                val phase=if (op==2) 3 else if(mode==3) 2 else 1
+                RadioPass.bytes(24).putInt(token).putInt(0).putInt(112)
+                    .putInt((mode shl 8) or phase).array()
+            }
+            link.control(op,112,168,if(mode==3 && op==1) 3 else 0,mode)
+            assertEquals(listOf(op,0,0),ops)
+        }
+    }
+
+    @Test fun staleTaskCannotConfirmStartOrStop() = runBlocking {
+        for ((op,id,state) in listOf(Triple(1,113,0x302),Triple(1,112,0x102),
+                                    Triple(1,112,0x303),Triple(2,112,0x302))) {
+            var count=0
+            val link=RadioPass.Client { cmd,q ->
+                if (++count==1) throw io.github.f0c.k10bleplus.ble.UsbReplyTimeout(cmd+1)
+                RadioPass.bytes(24).put(q,0,4).putInt(0).putInt(id).putInt(state).array()
+            }
+            val failure=runCatching{link.control(op,112,168,3)}.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+            assertEquals(2,count)
+        }
+    }
+
+    @Test fun rejectedTaskIsNeverRetriedOrReportedAsRunning() = runBlocking {
+        var attempts=0
+        val link=RadioPass.Client { _,q ->
+            attempts++
+            RadioPass.bytes(24).put(q,0,4).putInt(2).putInt(112).putInt(0x302).array()
+        }
+        val error=runCatching{link.control(1,112,168,3)}.exceptionOrNull()
+        assertTrue(error?.message?.contains("手台忙")==true)
+        assertEquals(1,attempts)
+    }
     @Test fun lostEraseAckRequiresFreshEmptyMetadata() = runBlocking {
         val dir=Files.createTempDirectory("radioPass-ack").toFile()
         try {
