@@ -157,8 +157,9 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
     val pending by vm.tuner.pending.collectAsState()
     val confirmed by vm.tuner.confirmed.collectAsState()
     val unverified by vm.tuner.unverified.collectAsState()
-    val canTune = ready && !isBusy && switching == null && !tracking
-    var draft by remember(tuneSide, bleState.isConnected, tracking) { mutableStateOf<String?>(null) }
+    val radioTask by vm.offlinePass.collectAsState()
+    val canTune = ready && !isBusy && switching == null && !tracking && !radioTask
+    var draft by remember(tuneSide, bleState.isConnected, tracking, radioTask) { mutableStateOf<String?>(null) }
     val target = pending ?: unverified ?: confirmed
     val shownMHz = target?.takeIf { it.side == selectedSide }?.hz?.div(1e6) ?: currentTune
     val freqInput = draft ?: shownMHz?.let { String.format(Locale.US, "%.5f", it) }.orEmpty()
@@ -178,7 +179,7 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
             TopAppBar(
                 title = { Text("UV-K10 Pro", fontWeight = FontWeight.SemiBold) },
                 actions = {
-                    TextButton(onClick={showShortwave=true;vm.readShortwave()},enabled=ready && !isBusy){Text("短波")}
+                    TextButton(onClick={showShortwave=true;vm.readShortwave()},enabled=ready && !isBusy && !radioTask){Text("短波")}
                     androidx.compose.material3.TextButton(onClick=showMirror) { Text("镜像") }
                 }
             )
@@ -288,7 +289,7 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                         val rssi = if (side == 0) rssiA else rssiB
                         VfoBandRow(tag, settings.mainVfoB == (side == 1), if (side == 0) vfoA else vfoB,
                             rssi, vm.sMeterFromDbm(rssi), stepLabel, switching == side,
-                            (ready || (bleState.isUsb && vm.ble.usbPanel && vfoA != null)) && switching == null && !isBusy && !tracking && target == null) {
+                            (ready || (bleState.isUsb && vm.ble.usbPanel && vfoA != null)) && switching == null && !isBusy && !tracking && !radioTask && target == null) {
                             tuneSide = 255
                             vm.selectSide(side)
                         }
@@ -392,8 +393,9 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                             }
                         }
                         // Keep the step keys stationary as confirmation changes.
-                        if (tracking || target != null) {
+                        if (radioTask || tracking || target != null) {
                             val text = when {
+                                radioTask -> "手台正在独立跟频或录音"
                                 pending != null -> "正在核对接收频率…"
                                 unverified != null -> "目标频率尚未确认，等待读回"
                                 confirmed == null -> "多普勒跟踪 · 等待过境或手台确认"
@@ -405,8 +407,8 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                             }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                TextButton(onClick = { draft = null; vm.restoreRadio() }) {
-                                    Text(if (tracking) "停止跟踪" else "恢复信道")
+                                TextButton(enabled = !isBusy, onClick = { draft = null; if (radioTask) vm.stopPass() else vm.restoreRadio() }) {
+                                    Text(if (radioTask) "停止手台任务" else if (tracking) "停止跟踪" else "恢复信道")
                                 }
                             }
                         }
@@ -424,7 +426,7 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { vm.syncTimeAndLocationToRadio() },
-                            enabled = bleState.isConnected,
+                            enabled = bleState.isConnected && !radioTask && !isBusy,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -434,7 +436,7 @@ fun RadioHomeScreen(vm: RadioViewModel, showMirror: () -> Unit) {
                         }
                         OutlinedButton(
                             onClick = { draft = null; vm.restoreRadio() },
-                            enabled = ready && !isBusy,
+                            enabled = ready && !isBusy && !radioTask,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {

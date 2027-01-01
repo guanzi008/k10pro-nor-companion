@@ -120,7 +120,7 @@ private class InstallerBridge(
                 val result=when(op){
                     "open","boot" -> {
                         check(ui.port==null && !vm.isBusy.value){"请等待当前操作完成"}
-                        check(!vm.audio.wanted.value && vm.shortwave.value?.active!=true &&
+                        check(!vm.offlinePass.value && !vm.audio.wanted.value && vm.shortwave.value?.active!=true &&
                             !vm.tracker.tracking.value && vm.tracker.capture.value==null){"请先停止收音、短波和卫星跟踪"}
                         vm.mirror.stopAndJoin()
                         val port=if(op=="open" && vm.ble.isUsb){

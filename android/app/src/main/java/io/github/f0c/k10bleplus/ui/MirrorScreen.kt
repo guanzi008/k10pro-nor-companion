@@ -82,6 +82,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
     val link by vm.ble.state.collectAsState()
     val ready by vm.liveReady.collectAsState()
     val tracking by vm.tracker.tracking.collectAsState()
+    val radioTask by vm.offlinePass.collectAsState()
     val pending by vm.tuner.pending.collectAsState()
     val tuned by vm.tuner.confirmed.collectAsState()
     val unverified by vm.tuner.unverified.collectAsState()
@@ -113,6 +114,7 @@ fun MirrorScreen(vm: RadioViewModel, radio: () -> Unit, audio: () -> Unit, sstv:
     val block = when {
         !link.isConnected -> "请先连接手台"
         !ready -> "等待工作台固件返回实时状态"
+        radioTask -> "手台任务进行中，可在「实时电台」查看或停止"
         tracking -> "多普勒跟踪中，可在「实时电台」查看频率或停止跟踪"
         pending != null || unverified != null || tuned != null -> "正在临时接收，可在「实时电台」恢复信道"
         busy || sw?.active==true || normalAudio || vm.ble.lastStockStatus?.control!=0 ->

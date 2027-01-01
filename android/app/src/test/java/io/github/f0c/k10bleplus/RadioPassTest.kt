@@ -12,6 +12,36 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class RadioPassTest {
+    @Test fun lostEraseAckRequiresFreshEmptyMetadata() = runBlocking {
+        val dir=Files.createTempDirectory("radioPass-ack").toFile()
+        try {
+            val meta=RadioPass.bytes(32).putInt(0x31564353).putInt(57).putInt(14580000)
+            meta.putInt(RadioPass.hash(meta.array(),0,12)).putInt(0).putInt(0x811c9dc5.toInt()).putInt(0)
+            meta.putInt(RadioPass.hash(meta.array(),16,28))
+            var erased=false
+            var checked=false
+            var reads=0
+            val client=RadioPass.Client { _,q ->
+                val reply=q.copyOf(16).also{it.fill(0,12)}
+                when {
+                    erased -> {
+                        if(q[0].toInt()==0) checked=true
+                        reply.also{it[12]=6}
+                    }
+                    q[0].toInt()==0 -> {
+                        if(++reads==1) throw io.github.f0c.k10bleplus.ble.UsbReplyTimeout(0x07bd)
+                        reply+meta.array()
+                    }
+                    else -> { erased=true; error("simulated lost erase acknowledgement") }
+                }
+            }
+            client.download(dir){}
+            assertTrue(checked)
+            assertEquals(2,reads)
+            assertTrue(dir.listFiles()!!.isEmpty())
+        } finally {dir.deleteRecursively()}
+    }
+
     @Test fun uplinkAndDownlinkHaveOppositeShift() {
         val peak=1798414610000L
         val sat=SatelliteEngine.defaultCatalog.first { it.id=="iss-fm" }.copy(

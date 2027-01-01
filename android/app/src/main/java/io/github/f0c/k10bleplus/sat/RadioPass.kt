@@ -2,6 +2,7 @@
 package io.github.f0c.k10bleplus.sat
 
 import io.github.f0c.k10bleplus.audio.RadioPcm
+import io.github.f0c.k10bleplus.ble.UsbReplyTimeout
 import io.github.f0c.k10bleplus.protocol.readU32LE
 import java.io.File
 import java.io.RandomAccessFile
@@ -13,16 +14,16 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /** The handset stores a signed offset in 10 Hz units every two seconds.
- * Its monotonic clock, not a phone heartbeat, drives both VFOs. */
+ * Its monotonic clock drives the uplink and downlink after disconnect. */
 internal object RadioPass {
     const val CONTROL = 0x7d4
     const val FILE = 0x7bc
     const val LIMIT = 5632
     const val PAGE = 208
     fun bytes(n: Int): ByteBuffer = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN)
-    fun hash(data: ByteArray, from: Int=0, until: Int=data.size): Int {
+    fun hash(data: ByteArray, from: Int=0, end: Int=data.size): Int {
         var h=0x811c9dc5.toInt()
-        for(i in from until until) h=(h xor (data[i].toInt() and 255))*16777619
+        for(i in from until end) h=(h xor (data[i].toInt() and 255))*16777619
         return h
     }
     data class Plan(val id:Int, val start:Long, val data:ByteArray)
@@ -63,13 +64,14 @@ internal object RadioPass {
             checked(reply.readU32LE(4).toInt())
             return reply
         }
+        private class EmptyCache : IllegalStateException("当前没有缓存录音")
         private fun checked(code:Int) {
             if(code!=0) error(when(code) {
                 2->"手台忙，请先结束跟踪、收音或短波"
                 3->"NOR 已有数据，请先取回录音或检查占用"
                 4->"手台存储校验失败，数据已保留"
                 5->"跟频计划无效或已过期"
-                6->"当前没有缓存录音"
+                6->throw EmptyCache()
                 else->"手台未接受请求（$code）"
             })
         }
@@ -77,6 +79,7 @@ internal object RadioPass {
             val buf=bytes(12+extra.size).putInt((++seq shl 8) or op).putInt(id).putInt(index).put(extra).array()
             for(attempt in 0..2) {
                 val r=try {exchange(FILE,buf)} catch(e:CancellationException){throw e}
+                catch(e:UsbReplyTimeout){if(attempt==2)throw e else continue}
                 catch(e:IllegalStateException){if(attempt==2)throw e else continue}
                 check(r.size>=16 && r.copyOfRange(0,12).contentEquals(buf.copyOfRange(0,12)))
                 checked(r.readU32LE(12).toInt())
@@ -143,7 +146,13 @@ internal object RadioPass {
             val confirm=bytes(8).putInt(pages).putInt(h).array()
             progress("录音已核对，正在清理手台缓存")
             if(pages>0)for(i in ((pages-1)/16*16) downTo 0 step 16)file(3,id,i,confirm)
-            file(3,id,LIMIT,confirm)
+            // If the last acknowledgement was lost, only a fresh empty
+            // metadata read confirms that the final erase already succeeded.
+            try { file(3,id,LIMIT,confirm) }
+            catch(e:EmptyCache) {
+                val absent = try { file(0); false } catch (_:EmptyCache) { true }
+                if (!absent) throw e
+            }
             partial.delete()
             return dest to lost
         }
