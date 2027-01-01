@@ -91,6 +91,8 @@ internal fun matchesReply(request: ByteArray, expected: Int, reply: K10Protocol.
     if (reply.cmd != expected) return false
     val data = reply.body
     return when (expected) {
+        0x07bd -> request.size>=24 && data.size>=16 && data.copyOfRange(0,12).contentEquals(request.copyOfRange(8,20))
+        0x07d5 -> request.size==28 && data.size==24 && data.readU32LE(0)==request.readU32LE(8)
         0x4b81 -> data.size>=8 && request.size>=16 && data.copyOfRange(0,4).contentEquals(request.copyOfRange(8,12))
         K10Protocol.REP_READ_FLASH -> data.size >= 8 && data.readU32LE(0) == request.readU32LE(8) &&
             data.readU16LE(4) == request.readU16LE(12) && data.size == 8 + data.readU16LE(4)

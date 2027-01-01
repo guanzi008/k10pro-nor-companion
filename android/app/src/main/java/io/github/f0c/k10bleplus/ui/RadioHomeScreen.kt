@@ -679,6 +679,7 @@ private fun MiniTag(text: String, color: Color) {
 fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
     val wanted by vm.audio.wanted.collectAsState()
     val fmTracking by vm.tracker.fmTracking.collectAsState()
+    val offline by vm.offlinePass.collectAsState()
     val monitoring by vm.audio.monitor.collectAsState()
     val recordings by vm.audio.recordings.collectAsState()
     val pictures by vm.audio.pictures.collectAsState()
@@ -690,7 +691,7 @@ fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
                 Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = K10Blue)
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.audio_receive_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Switch(checked = wanted, enabled = !fmTracking, onCheckedChange = { vm.toggleAudioStream(it) })
+                Switch(checked = wanted, enabled = !fmTracking && !offline, onCheckedChange = { vm.toggleAudioStream(it) })
             }
             AudioStatusLine(vm)
             if (wanted) {
@@ -733,6 +734,11 @@ fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
 @Composable
 fun AudioStatusLine(vm: RadioViewModel) {
     val fmTracking by vm.tracker.fmTracking.collectAsState()
+    val offline by vm.offlinePass.collectAsState()
+    if (offline) {
+        Text("手台离线任务进行中",style=MaterialTheme.typography.bodySmall,color=Muted)
+        return
+    }
     if (fmTracking) {
         Text("FM 跟踪中，请使用手台收听", style = MaterialTheme.typography.bodySmall, color = Muted)
         return
@@ -821,6 +827,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
     val context = LocalContext.current
     val wanted by vm.audio.wanted.collectAsState()
     val fmTracking by vm.tracker.fmTracking.collectAsState()
+    val offline by vm.offlinePass.collectAsState()
     val state by vm.audio.streamState.collectAsState()
     val monitor by vm.audio.monitor.collectAsState()
     val record by vm.audio.record.collectAsState()
@@ -927,11 +934,27 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (focusSstv) {
+                val note by vm.offlineNote.collectAsState()
+                val busy by vm.isBusy.collectAsState()
+                val ready by vm.liveReady.collectAsState()
+                Surface(shape = RoundedCornerShape(14.dp), color = Panel) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Text("手台缓存录音",fontWeight=FontWeight.SemiBold)
+                        Text("当前频率最多录 168 秒。取回并校验 WAV 后自动清理缓存，传输中断可继续。",style=MaterialTheme.typography.bodySmall,color=Muted)
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Button(onClick={if(offline)vm.stopPass() else vm.recordToNor()},enabled=ready && !busy) {
+                                Text(if(offline)"停止手台任务" else "手台录制")
+                            }
+                            OutlinedButton(onClick=vm::receiveNor,enabled=ready && !busy && !offline && decodingPath==null) {Text("取回并解码")}
+                        }
+                        if(note.isNotBlank()) Text(note,style=MaterialTheme.typography.bodySmall)
+                    }
+                }
                 Surface(shape = RoundedCornerShape(14.dp), color = Panel) {
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("实时接收", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                            Switch(checked = wanted && sstv, enabled = !fmTracking, onCheckedChange = { on ->
+                            Switch(checked = wanted && sstv, enabled = !fmTracking && !offline, onCheckedChange = { on ->
                                 if (on) {
                                     vm.sstvStartedStream=!wanted
                                     vm.audio.setSstv(true)
@@ -968,7 +991,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.audio_receive_title), modifier = Modifier.weight(1f))
-                            Switch(checked = wanted, enabled = !fmTracking, onCheckedChange = { vm.toggleAudioStream(it) })
+                            Switch(checked = wanted, enabled = !fmTracking && !offline, onCheckedChange = { vm.toggleAudioStream(it) })
                         }
                         AudioStatusLine(vm)
                         HorizontalDivider()

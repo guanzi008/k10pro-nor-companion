@@ -238,7 +238,7 @@ object Stock53 {
         val activeSide: Int, val receiveSide: Int, val reportMode: Int, val control: Int,
         val battery: Int, val rssi: Int, val noise: Int, val glitch: Int,
         val audio: Boolean, val gpsEnabled: Boolean, val gps: Gps?, val sides: List<K10Channel>, val gauge: Gauge? = null,
-        val bleAudio: BleAudio? = null
+        val bleAudio: BleAudio? = null, val passCapable: Boolean = false
     )
 
     data class BleAudio(val capturing: Boolean, val frameBytes: Int, val attempted: Int)
@@ -272,7 +272,7 @@ object Stock53 {
                 )
             }, gauge(body),
             if (body.u8(95) == 0x38 && body.u8(59) == 0x80)
-                BleAudio(body.u8(60) == 1, body.u8(61), body.readU16LE(62)) else null
+                BleAudio(body.u8(60) == 1, body.u8(61), body.readU16LE(62)) else null, (flags and 64)!=0
         )
     }
 

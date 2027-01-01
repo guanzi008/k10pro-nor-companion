@@ -1014,7 +1014,7 @@ class K10BleManager(private val context: Context) {
                 } catch (e: IOException) {
                     // A telemetry timeout may coexist with a healthy stream.
                     // Keep the CDC reader alive and let the next probe resync.
-                    if (e is UsbReplyTimeout && (expectReply == 0x4b81 || expectReply==K10Protocol.REP_SEND_APRS || optionalName || expectReply == Stock53.CMD_PANEL + 1 || expectReply in setOf(
+                    if (e is UsbReplyTimeout && (expectReply == 0x07bd || expectReply == 0x07d5 || expectReply == 0x4b81 || expectReply==K10Protocol.REP_SEND_APRS || optionalName || expectReply == Stock53.CMD_PANEL + 1 || expectReply in setOf(
                             Stock53.CMD_STATUS + 1, Stock53.CMD_FREQUENCIES + 1, Stock53.CMD_SHORTWAVE + 1,
                             K10Protocol.REP_LIVE_TUNE, K10Protocol.REP_RELOAD_CFG, Stock53.CMD_KEEP_TUNE + 1,
                             K10Protocol.REP_READ_BATTERY, K10Protocol.REP_READ_RSSI, K10Protocol.REP_AUDIO))) throw e
@@ -1065,7 +1065,7 @@ class K10BleManager(private val context: Context) {
                 if (reply != null) {
                     quietStatusReads = 0
                     failedHealthChecks = 0
-                    if (expectReply != Stock53.CMD_PANEL + 1) delay(100)
+                    if (expectReply != Stock53.CMD_PANEL + 1 && expectReply != 0x07bd) delay(100)
                     check(connection === gatt) { "蓝牙已断开" }
                     return reply
                 }
@@ -1420,6 +1420,13 @@ class K10BleManager(private val context: Context) {
             if (b in -189..19) bDbm = b
         }
         return RssiReading(rssi, noise, glitch, aDbm, bDbm)
+    }
+
+    internal suspend fun passCommand(command:Int, body:ByteArray):ByteArray {
+        checkWorkbench()
+        check(lastStockStatus?.passCapable==true){"请先更新工作台固件和运行库"}
+        require(command==0x07bc || command==0x07d4)
+        return sendCommand(K10Protocol.packFrame(command,body),command+1,2600L).body
     }
 
     suspend fun readBatteryRaw(): Int {

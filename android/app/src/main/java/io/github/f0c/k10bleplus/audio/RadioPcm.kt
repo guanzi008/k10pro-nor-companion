@@ -22,11 +22,16 @@ internal class RadioPcm {
         val (seq,gap,raw) = K10AudioEngine.decodeAdpcm(body) ?: return null
         if (raw.size == 320) return Triple(seq,gap,raw)
         if (gap || captureMisses(body)>0) reset()
-        val pcm = ShortArray(560)
+        return Triple(seq,gap,resample(raw))
+    }
+
+    fun resample(raw: ShortArray): ShortArray {
+        require(raw.size%4==0)
+        val pcm = ShortArray(raw.size/4*5)
         var index = 0
         var output = 0
         // Four input samples for each five outputs, rational phase 0,4,3,2,1.
-        repeat(112) {
+        repeat(raw.size/4) {
             for (k in 0..4) {
                 if (k != 1) {
                     history[cursor] = raw[index++]
@@ -42,7 +47,7 @@ internal class RadioPcm {
                 pcm[output++] = sum.roundToInt().coerceIn(-32768,32767).toShort()
             }
         }
-        return Triple(seq,gap,pcm)
+        return pcm
     }
 
     companion object {

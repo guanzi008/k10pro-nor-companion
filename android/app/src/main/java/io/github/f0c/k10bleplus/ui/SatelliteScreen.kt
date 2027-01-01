@@ -191,7 +191,7 @@ fun SatelliteScreen(vm: RadioViewModel, selectedPass: SatellitePass?, map:(Int)-
             capture?.let { cap ->
                 val isRecording = cap.phase == SatelliteTracker.CapturePhase.ACTIVE
                 val remSec = max(0L, ((if (isRecording) cap.endMs else cap.startMs) - nowMs) / 1000L)
-                val badgeColor = if (isRecording) K10Red else K10Orange
+                val badgeColor = if (isRecording && !cap.sat.isFm) K10Red else K10Orange
                 Surface(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(12.dp),
@@ -203,17 +203,19 @@ fun SatelliteScreen(vm: RadioViewModel, selectedPass: SatellitePass?, map:(Int)-
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            if (isRecording) Icons.Filled.FiberManualRecord else Icons.Filled.Schedule,
+                            if (isRecording && !cap.sat.isFm) Icons.Filled.FiberManualRecord else Icons.Filled.Schedule,
                             contentDescription = null,
                             tint = badgeColor,
                             modifier = Modifier.size(18.dp)
                         )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                if (isRecording) {
-                                    stringResource(R.string.sat_watch_recording, cap.sat.shortName)
+                                if (isRecording && cap.sat.isFm) {
+                                    "正在跟频 · ${cap.sat.name}"
+                                } else if (isRecording) {
+                                    stringResource(R.string.sat_watch_recording, cap.sat.name)
                                 } else {
-                                    stringResource(R.string.sat_watch_armed, cap.sat.shortName, formatCountdown(remSec))
+                                    stringResource(R.string.sat_watch_armed, cap.sat.name, formatCountdown(remSec))
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
@@ -431,6 +433,9 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
     val liveReady by vm.liveReady.collectAsState()
     val tracking by vm.tracker.tracking.collectAsState()
     val capture by vm.tracker.capture.collectAsState()
+    val offline by vm.offlinePass.collectAsState()
+    val offlineNote by vm.offlineNote.collectAsState()
+    val busy by vm.isBusy.collectAsState()
     val notice by vm.tracker.notice.collectAsState()
 
     val channelsForSat = remember(satellites, pass) {
@@ -544,6 +549,21 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                         fontFamily=FontFamily.Monospace,fontWeight=FontWeight.Bold,color=K10Orange)
                 }
             }
+            if (selectedSat.isFm || selectedSat.isSstv || offline) {
+                Surface(shape=RoundedCornerShape(14.dp), tonalElevation=2.dp) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Text("手台离线跟频", fontWeight=FontWeight.SemiBold)
+                        Text(if(selectedSat.isFm) "同步一次后由手台跟频。过境时按机身 PTT 使用上行和亚音，松开回下行。关机后需重新同步。"
+                            else "手台在最高点附近录制最多 168 秒，之后从 SSTV 页取回。关机后需重新同步计划。",
+                            style=MaterialTheme.typography.bodySmall)
+                        Button(enabled=liveReady && !busy && (offline || (!tracking && capture==null && look!=null && pass.losMs>nowMs)),
+                            onClick={ if(offline) vm.stopPass() else vm.syncPass(selectedSat,pass,site) }) {
+                            Text(if (offline) "停止手台任务" else "同步计划并启动")
+                        }
+                        if(offlineNote.isNotBlank()) Text(offlineNote,style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             // A booking belongs to the selected channel, not just the NORAD ID.
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -583,7 +603,7 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                     } else {
                         Button(
                             onClick = { vm.tracker.arm(pass, selectedSat) },
-                            enabled = liveReady && look != null && capture==null && pass.losMs > nowMs,
+                            enabled = liveReady && !busy && !offline && look != null && capture==null && pass.losMs > nowMs,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(if (selectedSat.isFm) Icons.Filled.Schedule else Icons.Filled.FiberManualRecord, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -614,13 +634,13 @@ private fun SatellitePassDetailScreen(vm: RadioViewModel, pass: SatellitePass, s
                         Switch(
                             checked = tracking,
                             onCheckedChange = { vm.tracker.setTracking(it) },
-                            enabled = liveReady && look != null && capture?.phase != SatelliteTracker.CapturePhase.ACTIVE
+                            enabled = liveReady && !busy && !offline && look != null && capture?.phase != SatelliteTracker.CapturePhase.ACTIVE
                         )
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { vm.tracker.tune() },
-                            enabled = liveReady && look != null && capture?.phase!=SatelliteTracker.CapturePhase.ACTIVE,
+                            enabled = liveReady && !busy && !offline && look != null && capture?.phase!=SatelliteTracker.CapturePhase.ACTIVE,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(stringResource(R.string.sat_tune_now), maxLines = 1)

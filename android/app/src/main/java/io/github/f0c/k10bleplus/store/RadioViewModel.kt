@@ -30,6 +30,7 @@ import io.github.f0c.k10bleplus.protocol.readU16LE
 import io.github.f0c.k10bleplus.protocol.readU32LE
 import io.github.f0c.k10bleplus.sat.AmateurSatellite
 import io.github.f0c.k10bleplus.sat.Observer
+import io.github.f0c.k10bleplus.sat.RadioPass
 import io.github.f0c.k10bleplus.sat.SatelliteEngine
 import io.github.f0c.k10bleplus.sat.SatellitePass
 import io.github.f0c.k10bleplus.sat.SatelliteTracker
@@ -297,6 +298,75 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     val shortwave = _shortwave.asStateFlow()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
+    val offlinePass = MutableStateFlow(false)
+    val offlineNote = MutableStateFlow("")
+    private val passLink = RadioPass.Client(ble::passCommand)
+    private fun passOperation(action:suspend ()->String) {
+        if (_isBusy.value) return
+        val generation = connectionGeneration
+        _isBusy.value=true
+        viewModelScope.launch {
+            try {
+                check(_liveReady.value && ble.lastStockStatus?.passCapable==true) {"请连接支持离线跟频的工作台固件"}
+                check(!tracker.tracking.value && tracker.capture.value==null && !tuner.active &&
+                    !ble.usingSlots && !_packetSending.value && _shortwave.value?.active!=true) {"请先结束手机跟踪、预约和临时调频"}
+                mirror.stopAndJoin()
+                check(connectionGeneration==generation)
+                if(audio.wanted.value || ble.audioOn) {
+                    audio.setWanted(false)
+                    audio.resetSession()
+                    audio.setStreamState(AudioStreamState.Off)
+                    check(ble.audio(0)) {"手台尚未关闭收音"}
+                }
+                offlineNote.value=action()
+                if (generation==connectionGeneration) applyLiveStatus(ble.readLiveStatus())
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                offlineNote.value=e.message?:"手台未响应，请重试"
+            } finally { _isBusy.value=false }
+        }
+    }
+
+    fun syncPass(sat:AmateurSatellite,pass:SatellitePass,site:Observer) = passOperation {
+        val plan=RadioPass.build(sat,pass,site,System.currentTimeMillis())
+        passLink.sync(plan,{offlineNote.value=it})
+        offlinePass.value=true
+        if(sat.isFm)"已同步 · 手机可以断开。进入过境后按手台 PTT 通话。"
+        else "已同步 · 手台会在最高点附近录制，结束后到 SSTV 页取回。"
+    }
+
+    fun recordToNor() = passOperation {
+        val id=kotlin.random.Random.nextInt(1,Int.MAX_VALUE)
+        passLink.control(1,id,168,3)
+        offlinePass.value=true
+        "手台正在录制当前频率，最长 168 秒。可以断开手机。"
+    }
+
+    fun stopPass() = passOperation {
+        val reply=passLink.control()
+        if (reply[12].toInt() in 1..2) passLink.control(2,reply.readU32LE(8).toInt())
+        delay(160)
+        "已请求停止，发射中请先松开 PTT。"
+    }
+
+    fun receiveNor() = passOperation {
+        offlineNote.value="检查手台缓存…"
+        val folder=java.io.File(getApplication<Application>().filesDir,"recordings").apply {mkdirs()}
+        val (wav,lost)=passLink.download(folder){offlineNote.value=it}
+        audio.reloadRecordings()
+        val record=audio.recordings.value.firstOrNull {it.file==wav}
+        if (record!=null) {
+            audio.decodeSstvFromRecording(record){count ->
+                offlineNote.value=when {
+                    count>0 -> "录音已保存 · 解出 $count 张图"
+                    count==0 -> "录音已保存 · 没有识别到完整图像"
+                    else -> "录音已保存，请稍后重新解码"
+                } + if(lost>0)" · 采集缺失 ${lost*10} ms" else ""
+            }
+            "已取回并校验录音，正在解码…"
+        } else "手台没有录到完整音频"
+    }
+
     private val satellitePrefs = application.getSharedPreferences("k10_sat_tracker", Context.MODE_PRIVATE)
     private var fmStop: Job? = null
     val tracker = SatelliteTracker(
@@ -305,7 +375,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         saveOnlyRunning = { satellitePrefs.edit().putBoolean("only_running", it).apply() },
         stopPhoneAudio = ::stopAudioForFm,
         isConnected = { _liveReady.value },
-        isBusy = { _isBusy.value || fmStop?.isActive == true || mirror.active || tuner.restoring || _switchingSide.value != null || ble.usingSlots || _packetSending.value || shortwaveJob?.isActive==true || _shortwave.value?.active==true },
+        isBusy = { _isBusy.value || offlinePass.value || fmStop?.isActive == true || mirror.active || tuner.restoring || _switchingSide.value != null || ble.usingSlots || _packetSending.value || shortwaveJob?.isActive==true || _shortwave.value?.active==true },
         getObserver = { _satelliteObserver.value },
         getAudioPrefs = { Triple(audio.wanted.value, audio.record.value, audio.sstv.value) },
         applyAudioPrefs = { want, rec, sstv ->
@@ -591,6 +661,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         prefs.registerOnSharedPreferenceChangeListener(settingsListener)
         ble.onLog = { appendLog(it) }
         mirror.onMeters = { status ->
+            offlinePass.value=status.control==3
             latestChannel=RadioRelay.Channel.from(status)
             updateBattery(status.battery,status.gauge)
             updateSignal(status)
@@ -669,6 +740,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             fmStop?.cancel()
             fmStop = null
             tracker.disconnected()
+            offlinePass.value=false
             shortwaveJob?.cancel()
             batteryCalibration = null
             batteryThresholds = null
@@ -893,7 +965,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun startAudioStreamNow() {
-        if (tracker.fmTracking.value || !audio.wanted.value || audio.streamState.value == AudioStreamState.Starting) return
+        if (offlinePass.value || tracker.fmTracking.value || !audio.wanted.value || audio.streamState.value == AudioStreamState.Starting) return
         if (!ble.state.value.isConnected) {
             audio.setStreamState(AudioStreamState.Waiting)
             return
@@ -1039,7 +1111,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     var sstvStartedStream=false
     fun toggleAudioStream(on: Boolean) {
-        if (on && tracker.fmTracking.value) return
+        if (on && (tracker.fmTracking.value || offlinePass.value || _isBusy.value)) return
         if(!on)sstvStartedStream=false
         audio.setWanted(on)
         viewModelScope.launch {
@@ -1262,6 +1334,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyLiveStatus(status: Stock53.LiveStatus) {
+        offlinePass.value=status.control==3
         latestChannel=RadioRelay.Channel.from(status)
         if (status.gps != null || status.reportMode != 7 ||
             System.currentTimeMillis() - radioGpsReceivedAt > 10000) updateRadioGps(status.gps)
@@ -1339,7 +1412,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun liveTune(rxMHz: Double, step: Boolean = false, side: Int = 255) {
-        if (!rxMHz.isFinite() || rxMHz !in 25.0..580.0 || !_liveReady.value || tuner.restoring ||
+        if (offlinePass.value || !rxMHz.isFinite() || rxMHz !in 25.0..580.0 || !_liveReady.value || tuner.restoring ||
             _switchingSide.value != null || _isBusy.value || tracker.tracking.value || ble.usingSlots ||
             _packetSending.value || _shortwave.value?.active == true || shortwaveJob?.isActive == true) return
         val selected = if (side in 0..1) side else if (_stockSettings.value.mainVfoB) 1 else 0
