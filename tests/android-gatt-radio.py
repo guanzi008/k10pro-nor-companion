@@ -255,6 +255,21 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
             android.find("A一二三四五六七B",contains=True)
             print("Live A/B 16-byte GB2312 names OK",flush=True)
         print("Battery 7.60 V", flush=True)
+        if options.cache:
+            android.tap("镜像")
+            android.tap("SSTV")
+            android.tap("手台录制")
+            android.find("手台正在录制",prefix=True)
+            android.tap("停止手台任务")
+            android.find("手台录制")
+            android.tap("取回并解码")
+            android.find("录音已保存",prefix=True,timeout=45)
+            android.tap("取回并解码")
+            android.find("当前没有缓存录音",timeout=12)
+            if options.shots:
+                (options.shots/"cache.png").write_bytes(android.run("exec-out","screencap","-p"))
+            print("APK recorded, replayed dropped page, saved WAV and confirmed NOR cleanup",flush=True)
+            return
         if options.theme:
             def capture(name):
                 time.sleep(.5)
@@ -528,6 +543,7 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
     until = None
     recovering = False
     drop_stop = options.drop_stop_ack
+    drop_page = options.cache
     tx=0
     while True:
         request, link = await incoming.get()
@@ -552,6 +568,14 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
             reply = (await board.stdout.readline()).strip()
         if not reply:
             raise RuntimeError("ARM fixture stopped during BLE communication")
+        if options.cache and reply.startswith(b"abcd1c00d507") and reply[16:18]==b"01":
+            board.stdin.write(b"cache-samples\n")
+            await board.stdin.drain()
+            assert (await board.stdout.readline()).strip()==b"-"
+        if drop_page and reply.startswith(b"abcde400bd07") and reply[32:40]==b"03000000":
+            drop_page=False
+            print("Dropped NOR page 3 notification",flush=True)
+            continue
         if options.tune_loss and not tuned and reply.startswith(b"abcd6400b107"):
             old_status = bytes.fromhex(reply.decode())[:108]
         if retune and reply.startswith(b"abcd0600d107"):
@@ -806,6 +830,7 @@ if __name__ == "__main__":
     parser.add_argument("--sstv",action="store_true",help="test the dedicated SSTV screen with --robot36")
     parser.add_argument("--usb-absent",action="store_true")
     parser.add_argument("--persist",action="store_true")
+    parser.add_argument("--cache",action="store_true",help="Record SSTV on NOR, drop a page notification, download and verify erasure")
     parser.add_argument("--theme",action="store_true")
     parser.add_argument("--settings",action="store_true")
     parser.add_argument("--relay-edges",action="store_true")

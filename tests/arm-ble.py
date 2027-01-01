@@ -344,6 +344,13 @@ for line in sys.stdin:
     elif item == "aprs-rx":
         board.report(bytes.fromhex("82a0a4a64040e09c60868298986103f0") + b"!4000.00N/11600.00E>TEST")
         reply = drain()
+    elif item == "cache-samples":
+        assert board.get(STATE)==3 and board.get(0x20003770)==3
+        for i in range(54):
+            board.adc_block(i%2,[2048+(((i*96+k)*47)%1000)-500 for k in range(96)])
+            board.direct_tick()
+        assert int.from_bytes(board.uc.mem_read(STATE+58,2),'little')==18
+        reply=drain()
     elif item == "audio-open":
         reply = audio_open()
     elif item == "audio-compact":
