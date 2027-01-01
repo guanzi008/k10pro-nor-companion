@@ -21,7 +21,7 @@ const digests=new Map([
 for(const [name,item] of Object.entries(release)) if(name.startsWith('main'))
     digests.set('firmware/'+item.cps+'.bin',item.cps);
 for(const p of Object.values(profiles)){
-    for(const item of [p,p.control,p.aprsText,p.flight,p.detail,p.routes,...p.previousControls||[]]) if(item?.asset)
+    for(const item of [p,p.control,p.aprsText,p.flight,p.detail,p.routes,...(p.previousControls||[]).flatMap(c=>[c,c.system])]) if(item?.asset)
        digests.set('resources/'+item.asset+'.bin',item.asset);
 }
 for(const folder of ['','8.01.53/']){
