@@ -56,7 +56,7 @@ internal object RadioPass {
     }
 
     /** Link replies already passed the BLE/USB parser and matched our nonce. */
-    class Client(private val exchange:suspend (Int,ByteArray)->ByteArray) {
+    class Client(private val slices:Boolean=false, private val usb:Boolean=false, private val exchange:suspend (Int,ByteArray)->ByteArray) {
         private var seq=kotlin.random.Random.nextInt()
         // A lost acknowledgement does not tell us whether the radio started
         // or stopped. Only repeat status reads, each with a fresh token.
@@ -97,18 +97,58 @@ internal object RadioPass {
                 else->"手台未接受请求（$code）"
             })
         }
-        private suspend fun file(op:Int,id:Int=0,index:Int=0,extra:ByteArray=byteArrayOf()):ByteArray {
-            val buf=bytes(12+extra.size).putInt((++seq shl 8) or op).putInt(id).putInt(index).put(extra).array()
-            for(attempt in 0..2) {
-                val r=try {exchange(FILE,buf)} catch(e:CancellationException){throw e}
-                catch(e:UsbReplyTimeout){if(attempt==2)throw e else continue}
-                catch(e:IllegalStateException){if(attempt==2)throw e else continue}
-                check(r.size>=16 && r.copyOfRange(0,12).contentEquals(buf.copyOfRange(0,12)))
+        private suspend fun file(op:Int,id:Int=0,index:Int=0,extra:ByteArray=byteArrayOf(),attempts:Int=3):ByteArray {
+            repeat(attempts) { attempt ->
+                // Each request (including retries) has its own token, since two
+                // fragments of the same page echo the very same ID and page.
+                val buf=bytes(12+extra.size).putInt((++seq shl 8) or op).putInt(id).putInt(index).put(extra).array()
+                val r=try {exchange(FILE,buf)} catch(e:Exception) {
+                    if(attempt+1==attempts || (e !is UsbReplyTimeout && e !is GattReplyTimeout)) throw e
+                    return@repeat
+                }
+                check(r.size>=16 && r.copyOfRange(0,12).contentEquals(buf.copyOfRange(0,12))){"取回回执与请求不符"}
                 checked(r.readU32LE(12).toInt())
                 return r.copyOfRange(16,r.size)
             }
             error("传输中断")
         }
+
+        // BLE bridges may forward only the last 56 B of a 236 B reply.
+        // Fallback is sticky within a download. A 26 B slice fits a 54 B frame.
+        private var stride = if(slices && !usb) 104 else PAGE
+        private suspend fun readRecord(op:Int,id:Int=0,index:Int=0,progress:(String)->Unit):ByteArray {
+            val length=if(op==0)32 else PAGE
+            val label=if(op==0)"录音目录" else "第 ${index+1} 页"
+            val data=ByteArray(length)
+            var off=0
+            var failures=0
+            while(off<length) {
+                val size=minOf(stride,length-off)
+                val slice=if(size==length)byteArrayOf() else bytes(4).putInt((size shl 8) or off).array()
+                try {
+                    val block=file(op,id,index,slice,1)
+                    if(block.size!=size) throw ShortReply()
+                    block.copyInto(data,off)
+                    off+=size
+                    failures=0
+                } catch(e:Exception) {
+                    if (e !is GattReplyTimeout && e !is UsbReplyTimeout && e !is ShortReply) throw e
+                    if (slices && size>26) {
+                        stride=if(size>104)104 else 26
+                        progress("$label · 已切换到 ${stride} B 分段取回")
+                    } else {
+                        if(++failures>=3) {
+                            val hint=if(!slices && !usb)"请改用有线 USB，或更新工作台固件和资源包 15" else "已保留进度，重连后可继续取回"
+                            error("$label 取回超时，$hint")
+                        }
+                        progress("$label · 正在重试 $failures/2")
+                        kotlinx.coroutines.delay(120L*failures)
+                    }
+                }
+            }
+            return data
+        }
+        private class ShortReply:Exception()
         suspend fun sync(plan:Plan,progress:(String)->Unit,now:()->Long=System::currentTimeMillis) {
             val count=(plan.data.size+127)/128
             repeat(count) { i ->
@@ -125,7 +165,7 @@ internal object RadioPass {
         // Persist validated pages across disconnects and process restarts.
         // A complete WAV is committed and read back before the first erase.
         suspend fun download(dir:File,progress:(String)->Unit): Pair<File,Int> {
-            val meta=file(0)
+            val meta=readRecord(0,progress=progress)
             require(meta.size==32 && meta.readU32LE(0)==0x31564353L &&
                 hash(meta,0,12)==meta.readU32LE(12).toInt()){"缓存头校验失败"}
             val id=meta.readU32LE(4).toInt()
@@ -141,18 +181,22 @@ internal object RadioPass {
             var h=0x811c9dc5.toInt()
             RandomAccessFile(partial,"rw").use { cache ->
                 repeat(pages) { i ->
+                    if(i%10==0 || i==pages-1)progress("取回录音 · ${i+1} / $pages")
                     val offset=i*PAGE.toLong()
                     val saved=ByteArray(PAGE)
                     cache.seek(offset)
                     val block=if(cache.read(saved)==PAGE && valid(saved,i)) saved else {
-                        val page=file(2,id,i)
-                        check(valid(page,i)){"第 ${i+1} 页校验失败，请重试"}
+                        var page=readRecord(2,id,i,progress)
+                        if (!valid(page,i)) {
+                            progress("第 ${i+1} 页校验失败，正在重读")
+                            page=readRecord(2,id,i,progress)
+                        }
+                        check(valid(page,i)){"第 ${i+1} 页校验失败，已保留进度"}
                         cache.seek(offset)
                         cache.write(page)
                         page
                     }
                     h=(h xor block.readU32LE(204).toInt())*16777619
-                    if(i%10==0)progress("取回录音 · ${i+1} / $pages")
                 }
                 cache.setLength(pages*PAGE.toLong())
                 cache.fd.sync()
@@ -166,12 +210,15 @@ internal object RadioPass {
             }
             val confirm=bytes(8).putInt(pages).putInt(h).array()
             progress("录音已核对，正在清理手台缓存")
-            if(pages>0)for(i in ((pages-1)/16*16) downTo 0 step 16)file(3,id,i,confirm)
+            if(pages>0)for(i in ((pages-1)/16*16) downTo 0 step 16) {
+                progress("录音已保存，清理缓存 · ${(pages+15)/16-i/16} / ${(pages+15)/16}")
+                file(3,id,i,confirm)
+            }
             // If the last acknowledgement was lost, only a fresh empty
             // metadata read confirms that the final erase already succeeded.
             try { file(3,id,LIMIT,confirm) }
             catch(e:EmptyCache) {
-                val absent = try { file(0); false } catch (_:EmptyCache) { true }
+                val absent = try { readRecord(0,progress=progress); false } catch (_:EmptyCache) { true }
                 if (!absent) throw e
             }
             partial.delete()

@@ -1072,7 +1072,16 @@ class K10BleManager(private val context: Context) {
                 if(acarsOnly)throw CancellationException("ACARS 接收中")
                 val bytes = _rxBytes.value - before
                 val stage = if (hello) "固件握手" else "命令 0x${expectReply.toString(16)}"
-                log("$stage $attempt/$attempts · FFF2 写入完成，FFF3 收到 ${bytes} B")
+                val detail = if (expectReply==0x07bd && frame.size>=24) {
+                    val op=frame[8].toInt() and 255
+                    val page=frame.readU32LE(16)
+                    val size=when(op) {
+                        0,2 -> if(frame.size==28)frame.readU32LE(20).toInt() ushr 8 else if(op==2)208 else 32
+                        else -> 0
+                    }
+                    " · 操作 $op，页号 $page，预期 ${28+size} B"
+                } else ""
+                log("$stage $attempt/$attempts · FFF2 写入完成，FFF3 收到 ${bytes} B$detail")
                 parser.expireReply(expectReply)
                 if (!hasRecentAudioTraffic) parser.reset()
                 if (bytes == 0L && !hasRecentAudioTraffic && workbenchReady &&
@@ -1426,7 +1435,9 @@ class K10BleManager(private val context: Context) {
         checkWorkbench()
         check(lastStockStatus?.passCapable==true){"请先更新工作台固件和运行库"}
         require(command==0x07bc || command==0x07d4)
-        return sendCommand(K10Protocol.packFrame(command,body),command+1,2600L).body
+        val read = command==0x07bc && body[0].toInt() in setOf(0,2)
+        val timeout = if(read && lastStockStatus?.cacheSlices==true) 1250L else 2600L
+        return sendCommand(K10Protocol.packFrame(command,body),command+1,timeout).body
     }
 
     suspend fun readBatteryRaw(): Int {

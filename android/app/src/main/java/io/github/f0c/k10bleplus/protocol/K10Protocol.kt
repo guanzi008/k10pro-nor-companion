@@ -139,6 +139,8 @@ object K10Protocol {
             val length = buffer.readU16LE(2)
             val match = when (cmd) {
                 REP_LIVE_TUNE, REP_RELOAD_CFG, Stock53.CMD_KEEP_TUNE + 1 -> length == 6
+                0x07bd -> length in 20..228
+                0x07d5 -> length == 28
                 Stock53.CMD_STATUS + 1 -> length == 100
                 Stock53.CMD_PANEL + 1 -> length == 24 || length == 40 || length == 136
                 else -> false
