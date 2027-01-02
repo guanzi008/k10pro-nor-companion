@@ -12,6 +12,71 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class RadioPassTest {
+    @Test fun longCacheSurvivesPersistent56ByteLimitAndProbeLoss() = runBlocking {
+        val dir=Files.createTempDirectory("cache-56").toFile()
+        try {
+            val count=5600
+            val id=773
+            var digest=0x811c9dc5.toInt()
+            val pages=Array(count) { i ->
+                val p=RadioPass.bytes(208).putInt(id).putInt(i).putInt(0)
+                repeat(192){p.put((i+it).toByte())}
+                val hash=RadioPass.hash(p.array(),0,204)
+                digest=(digest xor hash)*16777619
+                p.putInt(hash).array()
+            }
+            val meta=RadioPass.bytes(32).putInt(0x31564353).putInt(id).putInt(14580000)
+            meta.putInt(RadioPass.hash(meta.array(),0,12)).putInt(count).putInt(digest).putInt(0)
+            meta.putInt(RadioPass.hash(meta.array(),16,28))
+            var bad=0
+            val seen=mutableSetOf<Int>()
+            var cleared=0
+            var firstPage=false
+            val client=RadioPass.Client(true,false) { _,q ->
+                assertTrue(seen.add(q.readU32LE(0).toInt()))
+                val i=q.readU32LE(8).toInt()
+                val reply=q.copyOf(16).also{it.fill(0,12)}
+                if(q[0].toInt()==3) {
+                    assertTrue(dir.listFiles()!!.any {it.extension=="wav" && it.length()==44+480L*count})
+                    cleared++
+                    reply
+                } else {
+                    val block=if(q[0].toInt()==0)meta.array() else pages[i]
+                    val off=if(q.size==16)q[12].toInt() and 255 else 0
+                    val n=if(q.size==16)q[13].toInt() and 255 else block.size
+                    if(n+28>56 || (i==2559 && bad==1)){
+                        bad++
+                        throw io.github.f0c.k10bleplus.ble.GattReplyTimeout(0x7bd)
+                    }
+                    if (i==0 && q[0].toInt()==2) firstPage=true
+                    reply+block.copyOfRange(off,off+n)
+                }
+            }
+            val (wav,lost)=client.download(dir){}
+            assertTrue(firstPage)
+            assertEquals(2,bad)
+            assertEquals(351,cleared)
+            assertEquals(0,lost)
+            assertArrayEquals(RadioPass.makeWav(pages.fold(java.io.ByteArrayOutputStream()){out,p->out.apply{write(p)}}.toByteArray()),wav.readBytes())
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun unsupportedSlicesOnOldFirmwareKeepCacheAndSuggestUsb() = runBlocking {
+        val dir=Files.createTempDirectory("cache-old").toFile()
+        try {
+            var reads=0
+            val client=RadioPass.Client { _,q ->
+                assertEquals(12,q.size)
+                assertEquals(0,q[0].toInt())
+                reads++
+                throw io.github.f0c.k10bleplus.ble.GattReplyTimeout(0x7bd)
+            }
+            val err=runCatching{client.download(dir){}}.exceptionOrNull()
+            assertEquals(3,reads)
+            assertTrue(err?.message?.contains("有线 USB")==true)
+            assertTrue(dir.listFiles()!!.isEmpty())
+        } finally {dir.deleteRecursively()}
+    }
     @Test fun missingTaskRepliesOnlyRetryStatus() = runBlocking {
         for ((op,mode) in listOf(1 to 1,1 to 2,1 to 3,2 to 3)) {
             val ops=mutableListOf<Int>()
@@ -77,7 +142,7 @@ class RadioPassTest {
                         if(++reads==1) throw io.github.f0c.k10bleplus.ble.UsbReplyTimeout(0x07bd)
                         reply+meta.array()
                     }
-                    else -> { erased=true; error("simulated lost erase acknowledgement") }
+                    else -> { erased=true; throw io.github.f0c.k10bleplus.ble.GattReplyTimeout(0x7bd) }
                 }
             }
             client.download(dir){}
@@ -137,9 +202,9 @@ class RadioPassTest {
                         0->reply+header.array()
                         2->{
                             if(i==17 && broken) error("simulated disconnect")
-                            if(++reads[i]==1 && i==30)error("dropped page")
+                            if(++reads[i]==1 && i==30)throw io.github.f0c.k10bleplus.ble.GattReplyTimeout(0x7bd)
                             val p=pages.copyOfRange(i*208,(i+1)*208)
-                            if(i==42 && reads[i]==1)p[24]=p[24].inc()
+                            if(i==42 && reads[i]<=2)p[24]=p[24].inc()
                             reply+p
                         }
                         3->{
@@ -161,7 +226,7 @@ class RadioPassTest {
                 assertEquals(0,lost)
                 assertEquals(1,reads[0])
                 assertEquals(2,reads[30])
-                assertEquals(2,reads[42])
+                assertEquals(3,reads[42])
                 assertEquals(((n-1)/16*16 downTo 0 step 16).toList()+5632,erased)
                 val (rate,samples)=checkNotNull(K10AudioEngine.readWavPcm(file.readBytes()))
                 val images=mutableListOf<SstvImage>()

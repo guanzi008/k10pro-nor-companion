@@ -273,16 +273,34 @@ def exercise(android, apk, address, variant, mtu, write_without_response, missin
         if options.cache:
             android.tap("镜像")
             android.tap("SSTV")
+            def live(on):
+                node=android.find("实时接收")
+                tree=ElementTree.fromstring(android.run("exec-out","cat",UI_DUMP))
+                def center(n):
+                    a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds")))
+                    return (a+c)//2,(b+d)//2
+                sw=min((n for n in tree.iter("node") if n.get("checkable")=="true"),
+                       key=lambda n:abs(center(n)[1]-center(node)[1]))
+                assert sw.get("enabled")=="true"
+                if (sw.get("checked")=="true")!=on:
+                    android.run("shell","input","tap",*map(str,center(sw)))
+                if on: android.find("等待 SSTV 图像信号",timeout=14)
+            if options.cache56: live(True)
             android.tap("手台录制")
             android.find("手台正在录制",prefix=True)
             android.tap("停止手台任务")
             android.find("手台录制")
+            if options.cache56: live(True)
             android.tap("取回并解码")
             android.find("录音已保存",prefix=True,timeout=45)
             android.tap("取回并解码")
             android.find("当前没有缓存录音",timeout=12)
             if options.shots:
                 (options.shots/"cache.png").write_bytes(android.run("exec-out","screencap","-p"))
+            if options.cache56:
+                live(True)
+                live(False)
+                print("Live SSTV -> record -> live -> fetch -> live OK",flush=True)
             print("APK recorded, replayed dropped page, saved WAV and confirmed NOR cleanup",flush=True)
             return
         if options.theme:
@@ -593,7 +611,11 @@ async def serve(radio, board, incoming, notify, payload, missing_hello, missing_
             drop_ops.remove(op)
             print("Dropped task ACK",op,flush=True)
             continue
-        if drop_page and reply.startswith(b"abcde400bd07") and reply[32:40]==b"03000000":
+        if options.cache56 and reply[8:12]==b"bd07" and len(reply)>112:
+            print("Truncated 07BD",len(reply)//2,"to final 56 B",flush=True)
+            await radio.notify_subscriber(link,notify,bytes.fromhex(reply.decode())[-56:])
+            continue
+        if drop_page and reply[8:12]==b"bd07" and reply[16:18]==b"02" and reply[32:40]==b"03000000":
             drop_page=False
             print("Dropped NOR page 3 notification",flush=True)
             continue
@@ -851,6 +873,7 @@ if __name__ == "__main__":
     parser.add_argument("--sstv",action="store_true",help="test the dedicated SSTV screen with --robot36")
     parser.add_argument("--usb-absent",action="store_true")
     parser.add_argument("--persist",action="store_true")
+    parser.add_argument("--cache56",action="store_true",help="Deliver only the last 56 bytes of long NOR replies, start with live audio")
     parser.add_argument("--drop-task-ack", action="store_true",help="Drop the first recording start and stop notifications")
     parser.add_argument("--cache",action="store_true",help="Record SSTV on NOR, drop a page notification, download and verify erasure")
     parser.add_argument("--theme",action="store_true")
