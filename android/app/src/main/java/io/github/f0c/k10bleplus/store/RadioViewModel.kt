@@ -304,7 +304,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         if (_isBusy.value) return
         val generation = connectionGeneration
         val owner = ble.linkGeneration
-        val link = RadioPass.Client { command, bytes ->
+        val link = RadioPass.Client(ble.lastStockStatus?.cacheSlices==true,ble.isUsb) { command, bytes ->
             withContext(Dispatchers.Main.immediate) {
                 if (generation!=connectionGeneration || owner!=ble.linkGeneration)
                     throw java.io.IOException("连接已改变，请重新连接原手台")
@@ -312,18 +312,33 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         _isBusy.value=true
+        offlineNote.value="正在准备手台任务…"
         viewModelScope.launch {
             try {
                 check(_liveReady.value && ble.lastStockStatus?.passCapable==true) {"请连接支持离线跟频的工作台固件"}
                 check(!tracker.tracking.value && tracker.capture.value==null && !tuner.active &&
                     !ble.usingSlots && !_packetSending.value && _shortwave.value?.active!=true) {"请先结束手机跟踪、预约和临时调频"}
-                mirror.stopAndJoin()
-                check(connectionGeneration==generation && owner==ble.linkGeneration){"手台连接已改变"}
-                if(audio.wanted.value || ble.audioOn) {
+                // Retire pending starts before waiting for the mirror. A stale
+                // phone flag alone cannot prove the radio has released its ADC.
+                val starting=audio.streamState.value==AudioStreamState.Starting
+                val listening=audio.wanted.value || ble.audioOn || starting
+                if (listening) {
+                    offlineNote.value="正在结束实时收音…"
+                    sstvStartedStream=false
                     audio.setWanted(false)
                     audio.resetSession()
                     audio.setStreamState(AudioStreamState.Off)
-                    if (!offlinePass.value) check(ble.audio(0)) {"手台尚未关闭收音"}
+                }
+                mirror.stopAndJoin()
+                fmStop?.join()
+                check(connectionGeneration==generation && owner==ble.linkGeneration){"手台连接已改变"}
+                if (!offlinePass.value) {
+                    if (listening || ble.audioOn || ble.lastStockStatus?.audio==true)
+                        check(ble.audio(0)) {"手台尚未关闭收音，请稍后重试"}
+                    val status=ble.readLiveStatus()
+                    check(connectionGeneration==generation && owner==ble.linkGeneration){"手台连接已改变"}
+                    offlinePass.value=status.control==3
+                    if(status.audio) check(ble.audio(0)) {"手台仍在收音，请先关闭收音"}
                 }
                 val result = action(link)
                 offlineNote.value = result
@@ -337,6 +352,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             } catch(e:CancellationException) { throw e }
             catch(e:Exception) {
                 offlineNote.value=e.message?:"手台未响应，请重试"
+                appendLog("手台任务 · ${offlineNote.value}")
             } finally { _isBusy.value=false }
         }
     }
@@ -364,6 +380,8 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun receiveNor() = passOperation { passLink ->
+        check(!offlinePass.value){"请先停止手台录制或跟频"}
+        check(audio.decodingPath.value==null){"请等待当前解码完成"}
         offlineNote.value="检查手台缓存…"
         val folder=java.io.File(getApplication<Application>().filesDir,"recordings").apply {mkdirs()}
         val (wav,lost)=withContext(Dispatchers.IO) {
@@ -982,7 +1000,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun startAudioStreamNow() {
-        if (offlinePass.value || tracker.fmTracking.value || !audio.wanted.value || audio.streamState.value == AudioStreamState.Starting) return
+        if (_isBusy.value || offlinePass.value || tracker.fmTracking.value || !audio.wanted.value || audio.streamState.value == AudioStreamState.Starting) return
         if (!ble.state.value.isConnected) {
             audio.setStreamState(AudioStreamState.Waiting)
             return
@@ -1241,7 +1259,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             if (_liveReady.value || manual || android.os.SystemClock.elapsedRealtime() >= nextLiveProbe) {
                 try {
                     val status = ble.readLiveStatus(tuning = tuner.active)
-                    if (generation != connectionGeneration || revision != tuner.revision || !ble.canReadStock) return
+                    if (_isBusy.value || generation != connectionGeneration || revision != tuner.revision || !ble.canReadStock) return
                     val recovered = !_liveReady.value
                     if (!tuner.accept(status, revision)) return
                     // A short control reply can get lost even though a
@@ -1352,7 +1370,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyLiveStatus(status: Stock53.LiveStatus) {
-        if (offlinePass.value && status.control==0)
+        if (!_isBusy.value && offlinePass.value && status.control==0)
             offlineNote.value="手台任务已结束"
         offlinePass.value=status.control==3
         latestChannel=RadioRelay.Channel.from(status)

@@ -679,6 +679,7 @@ private fun MiniTag(text: String, color: Color) {
 
 @Composable
 fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
+    val busy by vm.isBusy.collectAsState()
     val wanted by vm.audio.wanted.collectAsState()
     val fmTracking by vm.tracker.fmTracking.collectAsState()
     val offline by vm.offlinePass.collectAsState()
@@ -693,7 +694,7 @@ fun AudioCard(vm: RadioViewModel, onOpenDetail: () -> Unit) {
                 Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = K10Blue)
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.audio_receive_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Switch(checked = wanted, enabled = !fmTracking && !offline, onCheckedChange = { vm.toggleAudioStream(it) })
+                Switch(checked = wanted, enabled = !busy && !fmTracking && !offline, onCheckedChange = { vm.toggleAudioStream(it) })
             }
             AudioStatusLine(vm)
             if (wanted) {
@@ -827,6 +828,7 @@ fun AudioStatusLine(vm: RadioViewModel) {
 fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
+    val busy by vm.isBusy.collectAsState()
     val wanted by vm.audio.wanted.collectAsState()
     val fmTracking by vm.tracker.fmTracking.collectAsState()
     val offline by vm.offlinePass.collectAsState()
@@ -937,8 +939,15 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
         ) {
             if (focusSstv) {
                 val note by vm.offlineNote.collectAsState()
-                val busy by vm.isBusy.collectAsState()
                 val ready by vm.liveReady.collectAsState()
+                if (busy) {
+                    val view=androidx.compose.ui.platform.LocalView.current
+                    androidx.compose.runtime.DisposableEffect(view) {
+                        val old=view.keepScreenOn
+                        view.keepScreenOn=true
+                        onDispose { view.keepScreenOn=old }
+                    }
+                }
                 Surface(shape = RoundedCornerShape(14.dp), color = Panel) {
                     Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         Text("手台缓存录音",fontWeight=FontWeight.SemiBold)
@@ -949,6 +958,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                             }
                             OutlinedButton(onClick=vm::receiveNor,enabled=ready && !busy && !offline && decodingPath==null) {Text("取回并解码")}
                         }
+                        if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
                         if(note.isNotBlank()) Text(note,style=MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -956,7 +966,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("实时接收", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                            Switch(checked = wanted && sstv, enabled = !fmTracking && !offline, onCheckedChange = { on ->
+                            Switch(checked = wanted && sstv, enabled = !busy && !fmTracking && !offline, onCheckedChange = { on ->
                                 if (on) {
                                     vm.sstvStartedStream=!wanted
                                     vm.audio.setSstv(true)
@@ -970,6 +980,8 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                         }
                         AudioStatusLine(vm)
                         Text(when {
+                            offline -> "手台任务进行中。结束后可开启实时接收。"
+                            busy -> "正在与手台同步，实时接收已暂停。"
                             fmTracking -> "如需实时收图，请先停止 FM 跟踪。仍可导入 WAV。"
                             wanted && sstv && liveInfo.isNotEmpty() -> liveInfo
                             wanted && sstv && state == AudioStreamState.On -> "等待 SSTV 图像信号"
@@ -977,7 +989,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                             else -> "接收时自动识别模式并保存图片，手机可静音。"
                         }, color = Muted, style = MaterialTheme.typography.bodySmall)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            CompactButton("导入 WAV 解码", enabled = decodingPath == null, primary = true) {
+                            CompactButton("导入 WAV 解码", enabled = !busy && decodingPath == null, primary = true) {
                                 wavPicker.launch(arrayOf("audio/wav", "audio/x-wav", "audio/vnd.wave"))
                             }
                             Spacer(Modifier.width(12.dp))
@@ -993,7 +1005,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.audio_receive_title), modifier = Modifier.weight(1f))
-                            Switch(checked = wanted, enabled = !fmTracking && !offline, onCheckedChange = { vm.toggleAudioStream(it) })
+                            Switch(checked = wanted, enabled = !busy && !fmTracking && !offline, onCheckedChange = { vm.toggleAudioStream(it) })
                         }
                         AudioStatusLine(vm)
                         HorizontalDivider()
@@ -1014,7 +1026,7 @@ fun AudioDetailScreen(vm: RadioViewModel, focusSstv: Boolean = false, onBack: ()
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Switch(checked = sstv, onCheckedChange = { vm.audio.setSstv(it) })
+                            Switch(checked = sstv, enabled = !busy && !offline && !fmTracking, onCheckedChange = { vm.audio.setSstv(it) })
                         }
                     }
                 }
